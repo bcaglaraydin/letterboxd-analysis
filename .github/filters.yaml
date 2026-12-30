@@ -1,120 +1,160 @@
 # ==============================================================================
 # CHANGE DETECTION FILTERS (SIMPLIFIED & FLATTENED)
 # ==============================================================================
+# Invariant: every backend/src/** path matches the exact ES module import graph
+# of each Lambda entrypoint, excluding unit tests (*__tests__/**) and stale files.
 
 # LAMBDA FILTERS
 lambda-start:
   - 'backend/package.json'
   - 'backend/package-lock.json'
-  - 'backend/src/utils/**'
-  - 'backend/src/services/dynamoDbService.js'
-  - 'backend/src/services/userJobService.js'
-  - 'backend/src/services/gameService.js'
-  - 'backend/src/services/statsService.js'
-  - 'backend/src/services/tmdbService.js'
-  - 'backend/src/games/**'
-  - 'backend/src/handlers/startAnalysisHandler.js'
-  - 'backend/src/handlers/authHandler.js'
-  - 'backend/src/handlers/apiRouterHandler.js'
+  - 'backend/.dockerignore'
+  - 'backend/src/utils/array.js'
+  - 'backend/src/utils/auth.js'
+  - 'backend/src/utils/http.js'
+  - 'backend/src/utils/logger.js'
+  - 'backend/src/utils/middyMiddleware.js'
   - 'backend/src/services/configService.js'
+  - 'backend/src/services/dynamoDbService.js'
+  - 'backend/src/services/gameService.js'
   - 'backend/src/services/quotaService.js'
   - 'backend/src/services/sqsQueueService.js'
+  - 'backend/src/services/statsService.js'
+  - 'backend/src/services/tmdbService.js'
+  - 'backend/src/services/userJobService.js'
+  - 'backend/src/games/*.js'
+  - 'backend/src/handlers/apiRouterHandler.js'
+  - 'backend/src/handlers/authHandler.js'
+  - 'backend/src/handlers/startAnalysisHandler.js'
   - 'backend/docker/lambdas/start/**'
+  - 'infra/root.hcl'
   - 'infra/envs/**/lambda-container/start/**'
+  - 'infra/envs/**/common-lambda.hcl'
+  - 'infra/modules/lambda-container/**'
 
 lambda-status:
   - 'backend/package.json'
   - 'backend/package-lock.json'
-  - 'backend/src/utils/**'
+  - 'backend/.dockerignore'
+  - 'backend/src/utils/array.js'
+  - 'backend/src/utils/logger.js'
+  - 'backend/src/services/configService.js'
   - 'backend/src/services/dynamoDbService.js'
-  - 'backend/src/services/userJobService.js'
   - 'backend/src/services/gameService.js'
   - 'backend/src/services/statsService.js'
   - 'backend/src/services/tmdbService.js'
-  - 'backend/src/games/**'
+  - 'backend/src/services/userJobService.js'
+  - 'backend/src/games/*.js'
   - 'backend/src/handlers/getAnalysisStatusHandler.js'
-  - 'backend/src/services/tasteMatchService.js'
   - 'backend/docker/lambdas/status/**'
+  - 'infra/root.hcl'
   - 'infra/envs/**/lambda-container/status/**'
+  - 'infra/envs/**/common-lambda.hcl'
+  - 'infra/modules/lambda-container/**'
 
 lambda-list-scraper:
   - 'backend/package.json'
   - 'backend/package-lock.json'
-  - 'backend/src/utils/**'
+  - 'backend/.dockerignore'
+  - 'backend/src/utils/browser.js'
+  - 'backend/src/utils/logger.js'
   - 'backend/src/services/dynamoDbService.js'
+  - 'backend/src/services/sqsQueueService.js'
+  - 'backend/src/services/tasteMatchService.js'
   - 'backend/src/services/userJobService.js'
   - 'backend/src/handlers/listScraperHandler.js'
-  - 'backend/src/services/letterboxdScrapingService.js'
-  - 'backend/src/services/tasteMatchService.js'
-  - 'backend/src/services/sqsQueueService.js'
+  - 'backend/docker/base/Dockerfile'
   - 'backend/docker/lambdas/list-scraper/**'
+  - 'infra/root.hcl'
   - 'infra/envs/**/lambda-container/list-scraper/**'
+  - 'infra/envs/**/common-lambda.hcl'
+  - 'infra/modules/lambda-container/**'
 
 lambda-worker:
   - 'backend/package.json'
   - 'backend/package-lock.json'
-  - 'backend/src/utils/**'
+  - 'backend/.dockerignore'
+  - 'backend/src/utils/logger.js'
   - 'backend/src/services/dynamoDbService.js'
-  - 'backend/src/services/userJobService.js'
   - 'backend/src/handlers/filmScraperWorker.js'
-  - 'backend/src/services/letterboxdScrapingService.js'
+  - 'backend/docker/base/Dockerfile'
   - 'backend/docker/lambdas/worker/**'
+  - 'infra/root.hcl'
   - 'infra/envs/**/lambda-container/worker/**'
+  - 'infra/envs/**/common-lambda.hcl'
+  - 'infra/modules/lambda-container/**'
 
 # ECR FILTERS
 ecr-base:
+  - 'infra/root.hcl'
   - 'infra/shared/ecr/base/**'
   - 'infra/modules/ecr/**'
 ecr-start:
+  - 'infra/root.hcl'
   - 'infra/shared/ecr/start/**'
   - 'infra/modules/ecr/**'
 ecr-status:
+  - 'infra/root.hcl'
   - 'infra/shared/ecr/status/**'
   - 'infra/modules/ecr/**'
 ecr-list-scraper:
+  - 'infra/root.hcl'
   - 'infra/shared/ecr/list-scraper/**'
   - 'infra/modules/ecr/**'
 ecr-worker:
+  - 'infra/root.hcl'
   - 'infra/shared/ecr/worker/**'
   - 'infra/modules/ecr/**'
 
 # CORE INFRA FILTERS
 infra-dynamodb-films:
+  - 'infra/root.hcl'
   - 'infra/envs/**/dynamodb/films/**'
   - 'infra/modules/dynamodb/**'
 infra-dynamodb-user-jobs:
+  - 'infra/root.hcl'
   - 'infra/envs/**/dynamodb/user-jobs/**'
   - 'infra/modules/dynamodb/**'
 infra-dynamodb-quotas:
+  - 'infra/root.hcl'
   - 'infra/envs/**/dynamodb/quotas/**'
   - 'infra/modules/dynamodb/**'
 infra-dynamodb-global-usage:
+  - 'infra/root.hcl'
   - 'infra/envs/**/dynamodb/global-usage/**'
   - 'infra/modules/dynamodb/**'
 infra-sqs:
+  - 'infra/root.hcl'
   - 'infra/envs/**/sqs/**'
   - 'infra/modules/sqs/**'
 infra-sqs-list:
+  - 'infra/root.hcl'
   - 'infra/envs/**/sqs-list/**'
   - 'infra/modules/sqs/**'
 infra-s3:
+  - 'infra/root.hcl'
   - 'infra/envs/**/s3/**'
   - 'infra/modules/s3/**'
 infra-cloudfront:
+  - 'infra/root.hcl'
   - 'infra/envs/**/cloudfront/**'
   - 'infra/modules/cloudfront/**'
 infra-cost-protection:
+  - 'infra/root.hcl'
   - 'infra/envs/**/cost-protection/**'
   - 'infra/modules/cost-protection/**'
 
 # GLOBAL / SHARED FILTERS
 gateway:
+  - 'infra/root.hcl'
   - 'infra/envs/**/api-gateway/**'
   - 'infra/modules/api-gateway/**'
 
 monitoring:
+  - 'infra/root.hcl'
   - 'infra/envs/**/monitoring/**'
   - 'infra/modules/monitoring/**'
 
 base_image:
   - 'backend/docker/base/Dockerfile'
+  - 'backend/.dockerignore'

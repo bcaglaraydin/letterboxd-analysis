@@ -9,7 +9,7 @@ on:
       output_key:
         required: false
         type: string
-
+        default: ''
       env_vars:
         description: 'Environment variables to set (KEY=VALUE format, one per line)'
         required: false
@@ -24,14 +24,23 @@ env:
   AWS_REGION: eu-west-1
   TERRAFORM_VERSION: 1.15.0
   TERRAGRUNT_VERSION: 1.0.3
+  # Explicitly bind Terragrunt to terraform (avoids defaulting to tofu in post-apply shell steps)
+  TG_TF_PATH: terraform
+  # Fetch dependency outputs directly from S3 remote state instead of spawning N terraform output subprocesses
+  TG_DEPENDENCY_FETCH_OUTPUT_FROM_STATE: '1'
+  # Terragrunt native Provider Cache Server avoids re-downloading the ~650MB
+  # hashicorp/aws provider binary on every matrix job without TF_PLUGIN_CACHE_DIR lock races.
+  TG_PROVIDER_CACHE: '1'
 
 jobs:
   apply:
     name: Apply
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       id-token: write
       contents: read
+    env:
+      TG_PROVIDER_CACHE_DIR: ${{ runner.temp }}/terragrunt-provider-cache
     outputs:
       terragrunt_output: ${{ steps.output.outputs.value }}
     steps:
@@ -50,10 +59,20 @@ jobs:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
 
+      # Cache only provider plugins keyed on Terraform module files (avoids 650MB cache-save
+      # stampedes on .hcl tweaks; terragrunt-action@v3 already caches mise via mise-action@v4).
+      - name: Cache Terragrunt Provider Plugins
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/terragrunt-provider-cache
+          key: ${{ runner.os }}-tg-${{ env.TERRAGRUNT_VERSION }}-tf-${{ env.TERRAFORM_VERSION }}-providers-${{ hashFiles('infra/modules/**/*.tf') }}
+          restore-keys: |
+            ${{ runner.os }}-tg-${{ env.TERRAGRUNT_VERSION }}-tf-${{ env.TERRAFORM_VERSION }}-providers-
+
       - name: Set Environment Variables
         if: ${{ inputs.env_vars != '' }}
         run: |
-          echo "${{ inputs.env_vars }}" >> $GITHUB_ENV
+          echo "${{ inputs.env_vars }}" >> "$GITHUB_ENV"
 
       - name: Terragrunt Apply
         uses: gruntwork-io/terragrunt-action@v3
@@ -67,19 +86,14 @@ jobs:
           tg_dir: ${{ inputs.working_directory }}
           tg_command: 'apply'
 
+      # Reuse the terragrunt & terraform binaries already in PATH instead of invoking
+      # terragrunt-action@v3 a second time, and disable Provider Cache Server for read-only output.
       - name: Get Output
         id: output
         if: ${{ inputs.output_key != '' }}
-        uses: gruntwork-io/terragrunt-action@v3
-        with:
-          tf_path: terraform
-          tg_version: ${{ env.TERRAGRUNT_VERSION }}
-          tg_dir: ${{ inputs.working_directory }}
-          tg_command: 'output -raw ${{ inputs.output_key }}'
-          tg_add_approve: 0
-          tg_output_capture: 1
-      
-      - name: Set Output
-        if: ${{ inputs.output_key != '' }}
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          TG_PROVIDER_CACHE: '0'
         run: |
-          echo "value=${{ steps.output.outputs.tg_action_output }}" >> $GITHUB_OUTPUT
+          VALUE=$(terragrunt output -raw "${{ inputs.output_key }}" | tr -d '\r\n')
+          echo "value=${VALUE}" >> "$GITHUB_OUTPUT"

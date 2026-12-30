@@ -8,6 +8,12 @@ on:
       - master
     paths:
       - 'frontend/**'
+      - '!frontend/tests/**'
+      - '!frontend/playwright*.config.ts'
+      - '!frontend/**/*.md'
+      - '!frontend/.prettierignore'
+      - '!frontend/.prettierrc'
+      - '!frontend/eslint.config.mjs'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -24,23 +30,30 @@ env:
 jobs:
   deploy-frontend:
     name: Deploy Frontend
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: ${{ github.ref == 'refs/heads/master' && 'prod' || 'dev' }}
     env:
       APP_ENV: ${{ github.ref == 'refs/heads/master' && 'prod' || 'dev' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: frontend/package-lock.json
+
+      # Cache installed frontend/node_modules keyed strictly on OS + arch + Node + lockfile
+      # so cache hits skip `npm ci` (~14s -> ~2s) while lockfile changes always run a clean install.
+      - name: Cache Frontend Dependencies
+        id: fe-deps-cache
+        uses: actions/cache@v5
+        with:
+          path: frontend/node_modules
+          key: ${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-fe-nm-${{ hashFiles('frontend/package-lock.json') }}
 
       - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-deploy-role
           aws-region: ${{ env.AWS_REGION }}
@@ -48,18 +61,35 @@ jobs:
       - name: Fetch Infrastructure Outputs
         id: infra
         run: |
-          # Fetch API Gateway URL
-          API_URL=$(aws apigatewayv2 get-apis --query "Items[?Name=='letterboxd-analysis-api-${APP_ENV}'].ApiEndpoint" --output text)
-          echo "API_URL=$API_URL" >> $GITHUB_OUTPUT
+          # Run both AWS API queries concurrently instead of sequentially
+          API_TMP=$(mktemp)
+          CF_TMP=$(mktemp)
+          trap 'rm -f "$API_TMP" "$CF_TMP"' EXIT
 
-          # Fetch CloudFront Distribution ID
-          # Origin domain matches the S3 bucket regional domain
-          CF_ID=$(aws cloudfront list-distributions --query "DistributionList.Items[?Origins.Items[0].DomainName=='letterboxd-analysis-frontend-${APP_ENV}.s3.eu-west-1.amazonaws.com'].Id" --output text)
-          echo "CF_ID=$CF_ID" >> $GITHUB_OUTPUT
+          aws apigatewayv2 get-apis --query "Items[?Name=='letterboxd-analysis-api-${APP_ENV}'].ApiEndpoint | [0]" --output text > "$API_TMP" &
+          PID_API=$!
+          aws cloudfront list-distributions --query "DistributionList.Items[?Origins.Items[0].DomainName=='letterboxd-analysis-frontend-${APP_ENV}.s3.eu-west-1.amazonaws.com'].Id | [0]" --output text > "$CF_TMP" &
+          PID_CF=$!
+
+          # Wait individually so set -e catches a non-zero exit from either call
+          wait "$PID_API"
+          wait "$PID_CF"
+
+          API_URL=$(tr -d '\r\n' < "$API_TMP")
+          CF_ID=$(tr -d '\r\n' < "$CF_TMP")
+
+          if [ -z "$API_URL" ] || [ "$API_URL" = "None" ] || [ -z "$CF_ID" ] || [ "$CF_ID" = "None" ]; then
+            echo "::error::Failed to resolve AWS outputs for ${APP_ENV} (API_URL='${API_URL}', CF_ID='${CF_ID}')"
+            exit 1
+          fi
+
+          echo "API_URL=$API_URL" >> "$GITHUB_OUTPUT"
+          echo "CF_ID=$CF_ID" >> "$GITHUB_OUTPUT"
 
       - name: Install Dependencies
+        if: steps.fe-deps-cache.outputs.cache-hit != 'true'
         working-directory: frontend
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Build Frontend
         working-directory: frontend
@@ -73,8 +103,8 @@ jobs:
       - name: Sync to S3
         working-directory: frontend/out
         run: |
-          aws s3 sync . s3://letterboxd-analysis-frontend-${APP_ENV} --delete
+          aws s3 sync . "s3://letterboxd-analysis-frontend-${APP_ENV}" --delete
 
       - name: Invalidate CloudFront
         run: |
-          aws cloudfront create-invalidation --distribution-id ${{ steps.infra.outputs.CF_ID }} --paths "/*" --no-cli-pager
+          aws cloudfront create-invalidation --distribution-id "${{ steps.infra.outputs.CF_ID }}" --paths "/*" --no-cli-pager

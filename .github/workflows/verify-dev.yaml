@@ -1,10 +1,12 @@
 # ==============================================================================
 # VERIFY DEV BACKEND
 # ==============================================================================
-# Verifies the deployed backend is healthy by running Vitest-based tests:
-#   1. Unit tests (fast, mocked)
-#   2. Integration tests (AWS services)
-#   3. E2E tests (full API Gateway flow)
+# Verifies the deployed dev backend is healthy by running Vitest test suites
+# across parallel, isolated lanes:
+#   Lane 1: unit-tests        (fast, mocked, zero AWS, zero Playwright)
+#   Lane 2: scraping-tests    (Letterboxd scraping w/ cached Playwright, zero AWS)
+#   Lane 3: worker-tests -> e2e-tests (AWS dev DynamoDB/SQS/API, sequenced to
+#           avoid Films-dev shared-state races, zero Playwright needed)
 #
 # Can be called from deploy-backend workflow or run standalone.
 # ==============================================================================
@@ -31,26 +33,23 @@ permissions:
 
 env:
   AWS_REGION: eu-west-1
-  NODE_VERSION: 22
+  NODE_VERSION: 24
 
 jobs:
-  verify-backend:
-    name: Verify Backend Health
-    runs-on: ubuntu-22.04
+  # ============================================================================
+  # LANE 1: UNIT TESTS (Fast, No AWS, No Playwright)
+  # ============================================================================
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-deploy-role
-          aws-region: ${{ env.AWS_REGION }}
-
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
@@ -67,50 +66,164 @@ jobs:
             git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/"
             git config --global --add url."https://github.com/".insteadOf "git@github.com:"
           fi
-          npm ci
+          npm ci --prefer-offline --no-audit --no-fund
 
-      # ========================================================================
-      # UNIT TESTS (Fast, No AWS)
-      # ========================================================================
       - name: Run Unit Tests
         working-directory: backend
         run: npm run test:unit
 
-      - name: Install Playwright Browsers
+  # ============================================================================
+  # LANE 2: SCRAPING INTEGRATION TESTS (Cached Playwright Chromium, No AWS)
+  # ============================================================================
+  scraping-tests:
+    name: Scraping Integration Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install Backend Dependencies
+        working-directory: backend
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          if [ -n "$GH_PAT" ]; then
+            AUTH_HEADER=$(echo -n "x-access-token:$GH_PAT" | base64 | tr -d '\n')
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $AUTH_HEADER"
+            git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/"
+            git config --global --add url."https://github.com/".insteadOf "git@github.com:"
+          fi
+          npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Cache Playwright Browsers
+        id: playwright-cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('backend/package-lock.json') }}
+
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: backend
         run: npx playwright install chromium
 
-      # ========================================================================
-      # INTEGRATION TESTS (AWS Services)
-      # ========================================================================
-      - name: Run Integration Tests
+      - name: Run Scraping Integration Tests
+        working-directory: backend
+        env:
+          TEST_USERNAME: bcaglaraydin
+        run: npx vitest run tests/integration/scraping.test.js
+
+  # ============================================================================
+  # LANE 3A: WORKER INTEGRATION TESTS (AWS Dev SQS/DynamoDB, No Playwright)
+  # ============================================================================
+  worker-tests:
+    name: Worker Integration Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-deploy-role
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install Backend Dependencies
+        working-directory: backend
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          if [ -n "$GH_PAT" ]; then
+            AUTH_HEADER=$(echo -n "x-access-token:$GH_PAT" | base64 | tr -d '\n')
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $AUTH_HEADER"
+            git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/"
+            git config --global --add url."https://github.com/".insteadOf "git@github.com:"
+          fi
+          npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Run Worker Integration Tests
         working-directory: backend
         env:
           AWS_REGION: ${{ env.AWS_REGION }}
-          FILMS_TABLE: Films
-          USER_JOBS_TABLE: UserJobs
-          SQS_QUEUE_URL: https://sqs.${{ env.AWS_REGION }}.amazonaws.com/${{ secrets.AWS_ACCOUNT_ID }}/film-scrape-queue
-          SQS_LIST_QUEUE_URL: https://sqs.${{ env.AWS_REGION }}.amazonaws.com/${{ secrets.AWS_ACCOUNT_ID }}/list-scrape-queue
+          FILMS_TABLE: Films-dev
+          USER_JOBS_TABLE: UserJobs-dev
+          SQS_QUEUE_URL: https://sqs.${{ env.AWS_REGION }}.amazonaws.com/${{ secrets.AWS_ACCOUNT_ID }}/film-scrape-queue-dev
+          SQS_LIST_QUEUE_URL: https://sqs.${{ env.AWS_REGION }}.amazonaws.com/${{ secrets.AWS_ACCOUNT_ID }}/list-scrape-queue-dev
           TEST_USERNAME: bcaglaraydin
-        run: npm run test:integration
+        run: npx vitest run tests/integration/worker.test.js
 
-      # ========================================================================
-      # E2E TESTS (Full API Gateway Flow)
-      # ========================================================================
+  # ============================================================================
+  # LANE 3B: E2E TESTS (Full Dev API Gateway Flow, Runs After worker-tests)
+  # ============================================================================
+  e2e-tests:
+    name: E2E Tests
+    needs: [worker-tests]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-deploy-role
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install Backend Dependencies
+        working-directory: backend
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          if [ -n "$GH_PAT" ]; then
+            AUTH_HEADER=$(echo -n "x-access-token:$GH_PAT" | base64 | tr -d '\n')
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $AUTH_HEADER"
+            git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/"
+            git config --global --add url."https://github.com/".insteadOf "git@github.com:"
+          fi
+          npm ci --prefer-offline --no-audit --no-fund
+
       - name: Get API Gateway URL
         id: api
         run: |
           if [ -n "${{ inputs.api_url }}" ]; then
-            echo "API_GATEWAY_URL=${{ inputs.api_url }}" >> $GITHUB_ENV
+            echo "API_GATEWAY_URL=${{ inputs.api_url }}" >> "$GITHUB_ENV"
           else
             API_URL=$(aws apigatewayv2 get-apis --query "Items[?Name=='letterboxd-analysis-api-dev'].ApiEndpoint" --output text)
-            echo "API_GATEWAY_URL=$API_URL" >> $GITHUB_ENV
+            echo "API_GATEWAY_URL=$API_URL" >> "$GITHUB_ENV"
           fi
-          echo "API Endpoint: $API_GATEWAY_URL"
 
       - name: Run E2E Tests
         working-directory: backend
         env:
+          AWS_REGION: ${{ env.AWS_REGION }}
           API_GATEWAY_URL: ${{ env.API_GATEWAY_URL }}
           TEST_USERNAME: bcaglaraydin
           E2E_TIMEOUT_SECONDS: '120'

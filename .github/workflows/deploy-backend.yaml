@@ -21,7 +21,18 @@ on:
       - master
     paths:
       - 'backend/**'
+      - '!backend/tests/**'
+      - '!backend/scripts/**'
+      - '!backend/**/__tests__/**'
+      - '!backend/**/*.md'
+      - '!backend/eslint.config.mjs'
+      - '!backend/vitest.config.js'
+      - '!backend/.prettierrc'
+      - '!backend/.prettierignore'
+      - '!backend/server.js'
+      - '!backend/docker-compose.yml'
       - 'infra/**'
+      - '!infra/**/*.md'
       - '.github/workflows/deploy-backend.yaml'
       - '.github/filters.yaml'
 
@@ -42,11 +53,11 @@ permissions:
 
 jobs:
   # ============================================================================
-  # DETECT CHANGES 
+  # DETECT CHANGES
   # ============================================================================
   detect-changes:
     name: Detect Changes
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       affected_lambdas: ${{ steps.compute.outputs.affected_lambdas }}
       has_affected_lambdas: ${{ steps.compute.outputs.has_affected_lambdas }}
@@ -57,12 +68,12 @@ jobs:
       base_needs_rebuild: ${{ steps.compute.outputs.base_needs_rebuild }}
       deploy_gateway: ${{ steps.compute.outputs.deploy_gateway }}
       deploy_monitoring: ${{ steps.compute.outputs.deploy_monitoring }}
-      
+
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      
+
       - uses: dorny/paths-filter@v4
         id: filter
         with:
@@ -75,7 +86,7 @@ jobs:
           CHANGES='${{ steps.filter.outputs.changes }}'
           FORCE="${{ github.event.inputs.force_rebuild_all }}"
           TARGETS="${{ github.event.inputs.target_lambdas }}"
-          
+
           # Initialize default values
           LAMBDAS="[]"
           ECR="[]"
@@ -100,11 +111,12 @@ jobs:
             # Ensure CHANGES is not empty/null before processing
             if [ -n "$CHANGES" ] && [ "$CHANGES" != "null" ] && [ "$CHANGES" != "[]" ]; then
               # Extract from filters using naming convention (prefix-name)
-              LAMBDAS=$(echo "$CHANGES" | jq -c '[.[] | select(startswith("lambda-")) | sub("lambda-"; "")]')
-              ECR=$(echo "$CHANGES" | jq -c '[.[] | select(startswith("ecr-")) | sub("ecr-"; "")]')
-              
-              # Special handling for core infra to map back to folder paths (e.g. dynamodb-films -> dynamodb/films)
-              CORE=$(echo "$CHANGES" | jq -c '[.[] | select(startswith("infra-")) | sub("infra-"; "") | gsub("-"; "/")]')
+              LAMBDAS=$(echo "$CHANGES" | jq -c '[.[] | select(startswith("lambda-")) | sub("^lambda-"; "")]')
+              ECR=$(echo "$CHANGES" | jq -c '[.[] | select(startswith("ecr-")) | sub("^ecr-"; "")]')
+
+              # Map core infra filter names to folder paths while preserving hyphenated directory names
+              # (e.g. infra-dynamodb-user-jobs -> dynamodb/user-jobs, infra-sqs-list -> sqs-list)
+              CORE=$(echo "$CHANGES" | jq -c '[.[] | select(startswith("infra-")) | sub("^infra-"; "") | sub("^dynamodb-"; "dynamodb/")]')
             fi
           fi
 
@@ -114,18 +126,18 @@ jobs:
           [ -z "$CORE" ] || [ "$CORE" == "null" ] && CORE="[]"
 
           # Outputs for Matrix
-          echo "affected_lambdas=$LAMBDAS" >> $GITHUB_OUTPUT
-          echo "affected_ecr_repos=$ECR" >> $GITHUB_OUTPUT
-          echo "affected_core_infra=$CORE" >> $GITHUB_OUTPUT
-          
+          echo "affected_lambdas=$LAMBDAS" >> "$GITHUB_OUTPUT"
+          echo "affected_ecr_repos=$ECR" >> "$GITHUB_OUTPUT"
+          echo "affected_core_infra=$CORE" >> "$GITHUB_OUTPUT"
+
           # Boolean Helpers
-          if [ "$LAMBDAS" != "[]" ]; then echo "has_affected_lambdas=true" >> $GITHUB_OUTPUT; else echo "has_affected_lambdas=false" >> $GITHUB_OUTPUT; fi
-          if [ "$ECR" != "[]" ]; then echo "has_affected_ecr=true" >> $GITHUB_OUTPUT; else echo "has_affected_ecr=false" >> $GITHUB_OUTPUT; fi
-          if [ "$CORE" != "[]" ]; then echo "has_affected_core=true" >> $GITHUB_OUTPUT; else echo "has_affected_core=false" >> $GITHUB_OUTPUT; fi
-          
-          echo "base_needs_rebuild=${BASE_REBUILD:-false}" >> $GITHUB_OUTPUT
-          echo "deploy_gateway=${GATEWAY:-false}" >> $GITHUB_OUTPUT
-          echo "deploy_monitoring=${MONITORING:-false}" >> $GITHUB_OUTPUT
+          if [ "$LAMBDAS" != "[]" ]; then echo "has_affected_lambdas=true" >> "$GITHUB_OUTPUT"; else echo "has_affected_lambdas=false" >> "$GITHUB_OUTPUT"; fi
+          if [ "$ECR" != "[]" ]; then echo "has_affected_ecr=true" >> "$GITHUB_OUTPUT"; else echo "has_affected_ecr=false" >> "$GITHUB_OUTPUT"; fi
+          if [ "$CORE" != "[]" ]; then echo "has_affected_core=true" >> "$GITHUB_OUTPUT"; else echo "has_affected_core=false" >> "$GITHUB_OUTPUT"; fi
+
+          echo "base_needs_rebuild=${BASE_REBUILD:-false}" >> "$GITHUB_OUTPUT"
+          echo "deploy_gateway=${GATEWAY:-false}" >> "$GITHUB_OUTPUT"
+          echo "deploy_monitoring=${MONITORING:-false}" >> "$GITHUB_OUTPUT"
 
           echo "Strategy Computed:"
           echo "Lambdas: $LAMBDAS"
@@ -135,13 +147,32 @@ jobs:
           echo "Base Rebuild: ${BASE_REBUILD:-false}"
 
   # ============================================================================
+  # DEPLOY ECR REPOS
+  # ============================================================================
+  deploy-ecr:
+    name: Deploy ECR ${{ matrix.repo }}
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_affected_ecr == 'true'
+    strategy:
+      matrix:
+        repo: ${{ fromJson(needs.detect-changes.outputs.affected_ecr_repos) }}
+    uses: ./.github/workflows/terragrunt-apply.yaml
+    with:
+      working_directory: infra/shared/ecr/${{ matrix.repo }}
+    secrets: inherit
+
+  # ============================================================================
   # BUILD BASE IMAGE
   # ============================================================================
   build-base:
     name: Build Base Image
-    needs: detect-changes
-    if: needs.detect-changes.outputs.base_needs_rebuild == 'true'
-    runs-on: ubuntu-latest
+    needs: [detect-changes, deploy-ecr]
+    if: |
+      always() && !cancelled() &&
+      !(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
+      needs.detect-changes.outputs.base_needs_rebuild == 'true'
+    # Native ARM64 runner ($0 on public repos) — builds linux/arm64 dnf + Chromium natively without QEMU
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v6
       - name: Configure AWS credentials
@@ -165,34 +196,19 @@ jobs:
           tags: |
             ${{ steps.login-ecr.outputs.registry }}/letterboxd-base:${{ github.sha }}
             ${{ steps.login-ecr.outputs.registry }}/letterboxd-base:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  # ============================================================================
-  # DEPLOY ECR REPOS
-  # ============================================================================
-  deploy-ecr:
-    name: Deploy ECR ${{ matrix.repo }}
-    needs: detect-changes
-    if: needs.detect-changes.outputs.has_affected_ecr == 'true'
-    strategy:
-       matrix:
-         repo: ${{ fromJson(needs.detect-changes.outputs.affected_ecr_repos) }}
-    uses: ./.github/workflows/terragrunt-apply.yaml
-    with:
-      working_directory: infra/shared/ecr/${{ matrix.repo }}
-    secrets: inherit
+          cache-from: type=gha,scope=base-arm64
+          cache-to: type=gha,scope=base-arm64,mode=max,ignore-error=true
 
   # ============================================================================
   # BUILD LAMBDAS
   # ============================================================================
   build:
     name: Build ${{ matrix.lambda }}
-    needs: [detect-changes, build-base]
+    needs: [detect-changes, deploy-ecr, build-base]
     if: |
       always() && !cancelled() &&
-      needs.detect-changes.outputs.has_affected_lambdas == 'true' &&
-      (needs.build-base.result == 'success' || needs.build-base.result == 'skipped')
+      !(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
+      needs.detect-changes.outputs.has_affected_lambdas == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -224,8 +240,11 @@ jobs:
   # ============================================================================
   deploy-lambdas:
     name: Deploy ${{ matrix.lambda }}
-    needs: [detect-changes, build, deploy-core-infra]
-    if: always() && !cancelled() && needs.build.result == 'success' && (needs.deploy-core-infra.result == 'success' || needs.deploy-core-infra.result == 'skipped')
+    needs: [detect-changes, deploy-ecr, build-base, build, deploy-core-infra]
+    if: |
+      always() && !cancelled() &&
+      !(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
+      needs.build.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -242,9 +261,10 @@ jobs:
   # ============================================================================
   deploy-api-gateway:
     name: Deploy API Gateway
-    needs: [detect-changes, deploy-lambdas]
+    needs: [detect-changes, deploy-ecr, build-base, build, deploy-core-infra, deploy-lambdas]
     if: |
       always() && !cancelled() &&
+      !(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
       (needs.detect-changes.outputs.deploy_gateway == 'true' || github.event.inputs.force_rebuild_all == 'true')
     uses: ./.github/workflows/terragrunt-apply.yaml
     with:
@@ -257,9 +277,10 @@ jobs:
   # ============================================================================
   deploy-monitoring:
     name: Deploy Monitoring
-    needs: [detect-changes, deploy-api-gateway]
+    needs: [detect-changes, deploy-ecr, build-base, build, deploy-core-infra, deploy-lambdas, deploy-api-gateway]
     if: |
       always() && !cancelled() &&
+      !(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
       (needs.detect-changes.outputs.deploy_monitoring == 'true' || github.event.inputs.force_rebuild_all == 'true')
     uses: ./.github/workflows/terragrunt-apply.yaml
     with:
@@ -267,19 +288,26 @@ jobs:
     secrets: inherit
 
   # ============================================================================
-  # E2E VERIFICATION
+  # E2E VERIFICATION (Dev only — cleanup_db.js targets Films-dev / UserJobs-dev)
   # ============================================================================
   verify-e2e:
     name: E2E Verification
     needs: [deploy-api-gateway]
-    if: needs.deploy-api-gateway.result == 'success'
-    runs-on: ubuntu-latest
+    if: needs.deploy-api-gateway.result == 'success' && github.ref != 'refs/heads/master'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-deploy-role
+          aws-region: ${{ env.AWS_REGION }}
       - name: Setup Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
       - name: Install Dependencies
         working-directory: backend
         env:
@@ -291,12 +319,11 @@ jobs:
             git config --global --add url."https://github.com/".insteadOf "ssh://git@github.com/"
             git config --global --add url."https://github.com/".insteadOf "git@github.com:"
           fi
-          npm ci
+          npm ci --prefer-offline --no-audit --no-fund
       - name: Run E2E Test
         working-directory: backend
         env:
-          API_READ_ACCESS_TOKEN: ${{ secrets.API_READ_ACCESS_TOKEN }}
-          ADMIN_IPS: ${{ secrets.ADMIN_IPS }}
+          AWS_REGION: ${{ env.AWS_REGION }}
           API_GATEWAY_URL: ${{ needs.deploy-api-gateway.outputs.terragrunt_output }}
           TEST_USERNAME: bcaglaraydin
           E2E_TIMEOUT_SECONDS: '120'
