@@ -21,7 +21,7 @@ export default function HomePage() {
   const [localLoading, setLocalLoading] = useState(false);
   const [localError, setLocalError] = useState('');
 
-  const { hasStartedGame, setStartedGame, backgroundStatus, setProcessing, setUsername } =
+  const { username, hasStartedGame, setStartedGame, backgroundStatus, setProcessing, setUsername } =
     useUserStore();
 
   const startPolling = usePollingStore((state) => state.start);
@@ -52,11 +52,15 @@ export default function HomePage() {
         await new Promise((r) => setTimeout(r, MIN_LOADING_TIME_MS - elapsed));
       }
 
-      setUsername(finalUsername);
-      ratingGameReset();
-      trackAnalysisStarted(finalUsername);
+      if (data.status === 'ready') {
+        if (!data.ratingGame?.movies || data.ratingGame.movies.length === 0) {
+          setLocalError('Not enough rated films were found to build your taste test.');
+          return;
+        }
 
-      if (data.status === 'ready' && data.ratingGame?.movies) {
+        setUsername(finalUsername);
+        ratingGameReset();
+        trackAnalysisStarted(finalUsername);
         setProcessing(finalUsername);
 
         // Hydrate ALL stores (rating, genre, theme, matching) in one shot
@@ -65,6 +69,10 @@ export default function HomePage() {
         setShowPreAnalysis(true);
         return;
       }
+
+      setUsername(finalUsername);
+      ratingGameReset();
+      trackAnalysisStarted(finalUsername);
 
       if (
         data.status === 'processing' ||
@@ -100,7 +108,7 @@ export default function HomePage() {
     return <ExperienceOrchestrator />;
   }
 
-  if (showPreAnalysis) {
+  if (showPreAnalysis && (username !== null || backgroundStatus !== 'idle')) {
     return (
       <GameBackground>
         <div className="relative z-10 flex items-center justify-center min-h-[100dvh] px-5">

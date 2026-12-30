@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { TasteMovie } from '@/store/taste/tasteStore';
 import Image from 'next/image';
@@ -21,6 +21,97 @@ interface TasteScatterPlotProps {
   showYLabels?: boolean;
 }
 
+// --- Coordinate Mapping (Safe Grid System) ---
+// Map data [0, 1] to SVG coordinates [10, 90] to ensure a clean 10-unit margin for labels.
+const MARGIN = 10;
+const GRID_SIZE = 80; // 90 - 10
+const DOT_RADIUS = 0.6;
+const DOT_DIAMETER = DOT_RADIUS * 2;
+
+const mapX = (v: number) => v * GRID_SIZE + MARGIN;
+const mapY = (v: number) => (1 - v) * GRID_SIZE + MARGIN; // Invert for SVG Y-down
+
+function isValidPlotMovie(m: TasteMovie): boolean {
+  return (
+    Number.isFinite(m.popularity) &&
+    Number.isFinite(m.divergence) &&
+    Number.isFinite(m.userRating) &&
+    Number.isFinite(m.communityRating)
+  );
+}
+
+/**
+ * Single-pass O(N) selection of the 5 most divergent and 5 most aligned unique movies.
+ * Replaces cloning + O(N log N) full sort across huge filmographies and skips non-finite/duplicate IDs.
+ */
+function selectInteractiveMovieIds(movies: TasteMovie[]): Set<string> {
+  const seenIds = new Set<string>();
+  const validUnique: TasteMovie[] = [];
+
+  for (let i = 0; i < movies.length; i++) {
+    const m = movies[i];
+    if (!isValidPlotMovie(m) || seenIds.has(m.id)) continue;
+    seenIds.add(m.id);
+    validUnique.push(m);
+  }
+
+  if (validUnique.length <= 10) return seenIds;
+
+  const topHigh: { id: string; diff: number }[] = [];
+  const topLow: { id: string; diff: number }[] = [];
+
+  for (let i = 0; i < validUnique.length; i++) {
+    const m = validUnique[i];
+    const diff = Math.abs(m.userRating - m.communityRating);
+
+    if (topHigh.length < 5 || diff > topHigh[topHigh.length - 1].diff) {
+      let pos = topHigh.length < 5 ? topHigh.length : 4;
+      while (pos > 0 && diff > topHigh[pos - 1].diff) {
+        topHigh[pos] = topHigh[pos - 1];
+        pos--;
+      }
+      topHigh[pos] = { id: m.id, diff };
+    }
+
+    if (topLow.length < 5 || diff < topLow[topLow.length - 1].diff) {
+      let pos = topLow.length < 5 ? topLow.length : 4;
+      while (pos > 0 && diff < topLow[pos - 1].diff) {
+        topLow[pos] = topLow[pos - 1];
+        pos--;
+      }
+      topLow[pos] = { id: m.id, diff };
+    }
+  }
+
+  const ids = new Set<string>();
+  for (let i = 0; i < topHigh.length; i++) ids.add(topHigh[i].id);
+  for (let i = 0; i < topLow.length; i++) ids.add(topLow[i].id);
+  return ids;
+}
+
+/**
+ * Renders all non-interactive background movies inside ONE single SVG <path>
+ * instead of mounting N individual <motion.circle> Framer Motion nodes.
+ * Memoized so hovering interactive points causes zero background DOM/React diff work.
+ */
+const BackgroundPointsLayer = React.memo(function BackgroundPointsLayer({
+  pathD,
+}: {
+  pathD: string;
+}) {
+  if (!pathD) return null;
+  return (
+    <motion.path
+      d={pathD}
+      className="fill-primary/20 pointer-events-none"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.55, ease: 'easeOut' }}
+    />
+  );
+});
+
 export const TasteScatterPlot: React.FC<TasteScatterPlotProps> = ({
   movies,
   guessPop,
@@ -37,54 +128,53 @@ export const TasteScatterPlot: React.FC<TasteScatterPlotProps> = ({
   const [selectedMovie, setSelectedMovie] = useState<TasteMovie | null>(null);
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
 
-  // Select 10 representative movies for interactivity to avoid clutter
-  const interactiveMovieIds = useMemo(() => {
-    if (movies.length <= 10) return new Set(movies.map((m) => m.id));
+  // Single-pass partition into (1) <=10 deduplicated interactive points and (2) single SVG path for all valid background points
+  const { interactivePoints, backgroundPathD } = useMemo(() => {
+    const interactiveIds = selectInteractiveMovieIds(movies);
+    const addedInteractiveIds = new Set<string>();
+    const interactive: (TasteMovie & { x: number; y: number })[] = [];
+    const pathSegments: string[] = [];
 
-    // Strategy: 5 most divergent, 5 most aligned (or mixed)
-    const sorted = [...movies].sort(
-      (a, b) =>
-        Math.abs(b.userRating - b.communityRating) - Math.abs(a.userRating - a.communityRating),
-    );
-    const top5 = sorted.slice(0, 5);
-    const bottom5 = sorted.slice(-5);
-    return new Set([...top5, ...bottom5].map((m) => m.id));
-  }, [movies]);
+    for (let i = 0; i < movies.length; i++) {
+      const movie = movies[i];
+      const x = mapX(movie.popularity);
+      const y = mapY(movie.divergence);
 
-  const handleTrigger = (e: React.MouseEvent | React.TouchEvent, movie: TasteMovie) => {
-    if (!interactiveMovieIds.has(movie.id)) return;
+      // Guard against NaN/Infinity so one bad coordinate never aborts SVG <path> parsing for all dots
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
 
-    if (selectedMovie?.id === movie.id) {
-      setSelectedMovie(null);
-      return;
+      if (interactiveIds.has(movie.id)) {
+        if (!addedInteractiveIds.has(movie.id)) {
+          addedInteractiveIds.add(movie.id);
+          interactive.push({ ...movie, x, y });
+        }
+      } else {
+        // Circle subpath of radius 0.6 at (x, y) — identical visual fill to <circle r="0.6" />
+        const startX = (x - DOT_RADIUS).toFixed(2);
+        const cy = y.toFixed(2);
+        pathSegments.push(
+          `M${startX},${cy}a${DOT_RADIUS},${DOT_RADIUS} 0 1,0 ${DOT_DIAMETER},0a${DOT_RADIUS},${DOT_RADIUS} 0 1,0 -${DOT_DIAMETER},0`,
+        );
+      }
     }
 
+    return {
+      interactivePoints: interactive,
+      backgroundPathD: pathSegments.join(''),
+    };
+  }, [movies]);
+
+  const handleTrigger = useCallback((e: React.MouseEvent | React.TouchEvent, movie: TasteMovie) => {
     const rect = (e.currentTarget as SVGElement).getBoundingClientRect();
-    setSelectedMovie(movie);
+    setSelectedMovie((prev) => {
+      if (prev?.id === movie.id) return null;
+      return movie;
+    });
     setMousePos({
       x: rect.left + rect.width / 2,
       y: rect.top,
     });
-  };
-
-  // --- Coordinate Mapping (Safe Grid System) ---
-  // We map data [0, 1] to SVG coordinates [10, 90] to ensure a clean 10-unit margin for labels.
-  const MARGIN = 10;
-  const GRID_SIZE = 80; // 90 - 10
-
-  const mapX = (v: number) => v * GRID_SIZE + MARGIN;
-  const mapY = (v: number) => (1 - v) * GRID_SIZE + MARGIN; // Invert for SVG Y-down
-
-  const plotPoints = useMemo(() => {
-    return movies.map((movie) => {
-      return {
-        ...movie,
-        x: mapX(movie.popularity),
-        y: mapY(movie.divergence),
-        isInteractive: interactiveMovieIds.has(movie.id),
-      };
-    });
-  }, [movies, interactiveMovieIds]);
+  }, []);
 
   const userPoint = {
     actual: {
@@ -169,26 +259,29 @@ export const TasteScatterPlot: React.FC<TasteScatterPlotProps> = ({
             )}
           </AnimatePresence>
 
-          {/* Movie Points */}
+          {/* Background Movie Points (1 single memoized SVG <path> instead of N <motion.circle> nodes) */}
+          <AnimatePresence>
+            {showPoints && <BackgroundPointsLayer key="bg-points" pathD={backgroundPathD} />}
+          </AnimatePresence>
+
+          {/* Interactive Movie Points (at most 10 representative highlights) */}
           <AnimatePresence>
             {showPoints &&
-              plotPoints.map((point, i) => (
+              interactivePoints.map((point, i) => (
                 <motion.circle
                   key={point.id}
                   cx={point.x}
                   cy={point.y}
-                  r={point.isInteractive ? (selectedMovie?.id === point.id ? '2' : '1.2') : '0.6'}
+                  r={selectedMovie?.id === point.id ? '2' : '1.2'}
                   className={cn(
                     'transition-all duration-300',
-                    point.isInteractive
-                      ? selectedMovie?.id === point.id
-                        ? 'fill-primary'
-                        : 'fill-primary/60 cursor-pointer hover:fill-primary'
-                      : 'fill-primary/20 pointer-events-none',
+                    selectedMovie?.id === point.id
+                      ? 'fill-primary'
+                      : 'fill-primary/60 cursor-pointer hover:fill-primary',
                   )}
                   initial={{ opacity: 0, scale: 0 }}
                   animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: i * 0.002 }}
+                  transition={{ delay: i * 0.03 }}
                   onClick={(e) => handleTrigger(e, point)}
                   onMouseEnter={(e) => {
                     if (window.innerWidth > 768) handleTrigger(e, point);

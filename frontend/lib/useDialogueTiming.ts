@@ -87,65 +87,7 @@ const INTER_LINE_GAP_MS = 250;
  * ```
  */
 export function useDialogueTiming(lines: DialogueLine[]): DialogueTimingResult {
-  return useMemo(() => {
-    const timings = lines.map((l) => calculateDialogueTiming(l.text, l.emotion));
-
-    // Build cumulative delays in ms
-    const delaysMs: number[] = [];
-    let cursor = 0;
-    for (let i = 0; i < timings.length; i++) {
-      delaysMs.push(cursor);
-      cursor += timings[i].totalDuration + INTER_LINE_GAP_MS + (lines[i].pauseAfter || 0);
-    }
-
-    // Convert to seconds for Framer Motion
-    const delays = delaysMs.map((d) => Number((d / 1000).toFixed(3)));
-    // Subtract 200ms from the end to overlap the button reveal slightly with the end of the text reading
-    // to make the interface feel snappier.
-    const totalSequenceDuration = Math.max(0, Number((cursor / 1000 - 0.2).toFixed(3)));
-
-    // ── Dynamic Framer Motion variants ──
-    // `custom` is now the absolute delay in seconds (not an index)
-    const fadeVariants: Variants = {
-      hidden: { opacity: 0 },
-      visible: (delaySec: number) => ({
-        opacity: 1,
-        transition: {
-          delay: delaySec,
-          duration: DIALOGUE_TIMING.FADE_DURATION,
-        },
-      }),
-      show: (delaySec: number) => ({
-        opacity: 1,
-        transition: {
-          delay: delaySec,
-          duration: DIALOGUE_TIMING.FADE_DURATION,
-        },
-      }),
-    };
-
-    const slideVariants: Variants = {
-      hidden: { opacity: 0, y: DIALOGUE_TIMING.SLIDE_Y_OFFSET },
-      visible: (delaySec: number) => ({
-        opacity: 1,
-        y: 0,
-        transition: {
-          delay: delaySec,
-          duration: DIALOGUE_TIMING.FADE_DURATION,
-        },
-      }),
-      show: (delaySec: number) => ({
-        opacity: 1,
-        y: 0,
-        transition: {
-          delay: delaySec,
-          duration: DIALOGUE_TIMING.FADE_DURATION,
-        },
-      }),
-    };
-
-    return { delays, totalSequenceDuration, timings, fadeVariants, slideVariants };
-  }, [lines]);
+  return useMemo(() => computeDialogueTiming(lines), [lines]);
 }
 
 // ─── Static helper (for components that don't use React) ────────────────────
@@ -169,42 +111,33 @@ export function computeDialogueTiming(lines: DialogueLine[]): DialogueTimingResu
   // to make the interface feel snappier.
   const totalSequenceDuration = Math.max(0, Number((cursor / 1000 - 0.2).toFixed(3)));
 
+  const fadeIn = (delaySec: number) => ({
+    opacity: 1,
+    transition: {
+      delay: delaySec,
+      duration: DIALOGUE_TIMING.FADE_DURATION,
+    },
+  });
+
+  const slideIn = (delaySec: number) => ({
+    opacity: 1,
+    y: 0,
+    transition: {
+      delay: delaySec,
+      duration: DIALOGUE_TIMING.FADE_DURATION,
+    },
+  });
+
   const fadeVariants: Variants = {
     hidden: { opacity: 0 },
-    visible: (delaySec: number) => ({
-      opacity: 1,
-      transition: {
-        delay: delaySec,
-        duration: DIALOGUE_TIMING.FADE_DURATION,
-      },
-    }),
-    show: (delaySec: number) => ({
-      opacity: 1,
-      transition: {
-        delay: delaySec,
-        duration: DIALOGUE_TIMING.FADE_DURATION,
-      },
-    }),
+    visible: fadeIn,
+    show: fadeIn,
   };
 
   const slideVariants: Variants = {
     hidden: { opacity: 0, y: DIALOGUE_TIMING.SLIDE_Y_OFFSET },
-    visible: (delaySec: number) => ({
-      opacity: 1,
-      y: 0,
-      transition: {
-        delay: delaySec,
-        duration: DIALOGUE_TIMING.FADE_DURATION,
-      },
-    }),
-    show: (delaySec: number) => ({
-      opacity: 1,
-      y: 0,
-      transition: {
-        delay: delaySec,
-        duration: DIALOGUE_TIMING.FADE_DURATION,
-      },
-    }),
+    visible: slideIn,
+    show: slideIn,
   };
 
   return { delays, totalSequenceDuration, timings, fadeVariants, slideVariants };

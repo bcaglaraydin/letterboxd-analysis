@@ -12,11 +12,62 @@ import { cn } from '@/lib/utils';
 
 type RevealStep = 'AXES' | 'PERCEPTION' | 'LANDSCAPE' | 'REALITY';
 
-export const TasteReveal = () => {
-  const { guessPopularity, actualPopularity, guessAlignment, actualAlignment, movies, score } =
-    useTasteStore();
+const HIGHLIGHT_KEYWORDS: Record<string, string> = {
+  niche: 'text-[#818cf8]',
+  mainstream: 'text-[#f59e0b]',
+  popular: 'text-[#f59e0b]',
+  consensus: 'text-[#10b981]',
+  align: 'text-[#10b981]',
+  divergence: 'text-[#f43f5e]',
+  diverge: 'text-[#f43f5e]',
+  independence: 'text-primary',
+};
 
-  const { completeTastePositioning } = useExperienceStore();
+const HIGHLIGHT_KEYWORD_REGEX = new RegExp(
+  `\\b(${Object.keys(HIGHLIGHT_KEYWORDS)
+    .sort((a, b) => b.length - a.length)
+    .join('|')})\\b`,
+  'gi',
+);
+
+const BOLD_REGEX = /\*\*(.*?)\*\*/g;
+
+const highlightText = (text: string) => {
+  const partsByBold = text.split(BOLD_REGEX);
+
+  return partsByBold.map((part, i) => {
+    if (i % 2 === 1) {
+      return (
+        <span key={`bold-${i}`} className="font-bold whitespace-nowrap">
+          {part}
+        </span>
+      );
+    }
+
+    const subParts = part.split(HIGHLIGHT_KEYWORD_REGEX);
+    return subParts.map((sub, j) => {
+      const lowerSub = sub.toLowerCase();
+      if (HIGHLIGHT_KEYWORDS[lowerSub]) {
+        return (
+          <span key={`kw-${i}-${j}`} className={cn('font-bold', HIGHLIGHT_KEYWORDS[lowerSub])}>
+            {sub}
+          </span>
+        );
+      }
+      return sub;
+    });
+  });
+};
+
+export const TasteReveal = () => {
+  const guessPopularity = useTasteStore((s) => s.guessPopularity);
+  const actualPopularity = useTasteStore((s) => s.actualPopularity);
+  const guessAlignment = useTasteStore((s) => s.guessAlignment);
+  const actualAlignment = useTasteStore((s) => s.actualAlignment);
+  const movies = useTasteStore((s) => s.movies);
+  const score = useTasteStore((s) => s.score);
+
+  const completeTastePositioning = useExperienceStore((s) => s.completeTastePositioning);
   const [step, setStep] = useState<RevealStep>('AXES');
 
   // Dynamic diagnostic messages based on the user's final quadrant
@@ -103,52 +154,6 @@ export const TasteReveal = () => {
     } else {
       completeTastePositioning(score);
     }
-  };
-
-  // Helper to colorize and highlight keywords and parse **bold** syntax
-  const highlightText = (text: string) => {
-    // 1. Handle Markdown-style bolding first (**)
-    const boldRegex = /\*\*(.*?)\*\*/g;
-    const partsByBold = text.split(boldRegex);
-
-    return partsByBold.map((part, i) => {
-      // Odd indices are the captured bold content
-      if (i % 2 === 1) {
-        return (
-          <span key={`bold-${i}`} className="font-bold whitespace-nowrap">
-            {part}
-          </span>
-        );
-      }
-
-      // 2. Handle Keyword colorization on the non-bold parts
-      const keywords: Record<string, string> = {
-        niche: 'text-[#818cf8]',
-        mainstream: 'text-[#f59e0b]',
-        popular: 'text-[#f59e0b]',
-        consensus: 'text-[#10b981]',
-        align: 'text-[#10b981]',
-        divergence: 'text-[#f43f5e]',
-        diverge: 'text-[#f43f5e]',
-        independence: 'text-primary', // Bold for Independence
-      };
-
-      const sortedKeys = Object.keys(keywords).sort((a, b) => b.length - a.length);
-      const keywordRegex = new RegExp(`\\b(${sortedKeys.join('|')})\\b`, 'gi');
-      const subParts = part.split(keywordRegex);
-
-      return subParts.map((sub, j) => {
-        const lowerSub = sub.toLowerCase();
-        if (keywords[lowerSub]) {
-          return (
-            <span key={`kw-${i}-${j}`} className={cn('font-bold', keywords[lowerSub])}>
-              {sub}
-            </span>
-          );
-        }
-        return sub;
-      });
-    });
   };
 
   return (

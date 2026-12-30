@@ -69,6 +69,8 @@ export function isFuzzyMatch(userGuess: string, correctTitle: string): boolean {
   const normalizedGuess = normalize(userGuess);
   const normalizedTarget = normalize(correctTitle);
 
+  if (!normalizedGuess || !normalizedTarget) return false;
+
   // 1. Exact Match (after normalization)
   if (normalizedGuess === normalizedTarget) return true;
 
@@ -91,24 +93,21 @@ export function isFuzzyMatch(userGuess: string, correctTitle: string): boolean {
     .filter((t) => t.length > 2 && !['the', 'and', 'for', 'of'].includes(t));
 
   if (targetTokens.length > 0 && guessTokens.length > 0) {
-    let matchedTokens = 0;
+    let matchedTargetTokens = 0;
 
-    for (const gToken of guessTokens) {
-      // Find best match for this guess token in target tokens
-      const bestTokenMatch = targetTokens.reduce((best, tToken) => {
-        const dist = levenshteinDistance(gToken, tToken);
-        // Allow 1 edit for short words (4-5 chars), 2 for long (6+)
-        const allowedEdits = tToken.length > 5 ? 2 : 1;
-        if (dist <= allowedEdits) return true;
-        return best;
-      }, false);
+    for (const tToken of targetTokens) {
+      // Allow 1 edit for short words (3-5 chars), 2 for long (6+)
+      const allowedEdits = tToken.length > 5 ? 2 : 1;
+      const isTargetMatched = guessTokens.some(
+        (gToken) => levenshteinDistance(gToken, tToken) <= allowedEdits,
+      );
 
-      if (bestTokenMatch) matchedTokens++;
+      if (isTargetMatched) matchedTargetTokens++;
     }
 
     // If users matched at least 75% of the *significant* words in the title
     // Example: "Lord Rings" (2 tokens) vs "Lord of the Rings" (2 tokens) -> 2/2 -> 100%
-    const matchRatio = matchedTokens / targetTokens.length;
+    const matchRatio = matchedTargetTokens / targetTokens.length;
     if (matchRatio >= 0.75) return true;
   }
 

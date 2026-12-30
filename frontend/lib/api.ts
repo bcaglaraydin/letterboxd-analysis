@@ -215,25 +215,64 @@ export interface MetricsResponse {
   };
 }
 
+export interface RequestOptions {
+  signal?: AbortSignal;
+}
+
+export interface ApiError extends Error {
+  status?: number;
+}
+
 // Define the interface for our Data Provider
 interface DataProvider {
-  triggerMetrics(username: string): Promise<MetricsResponse>;
-  pollMetricsStatus(username: string, minFilms?: number): Promise<MetricsResponse>;
-  fetchFullStats(username: string): Promise<MetricsResponse>;
+  triggerMetrics(username: string, options?: RequestOptions): Promise<MetricsResponse>;
+  pollMetricsStatus(
+    username: string,
+    minFilms?: number,
+    options?: RequestOptions,
+  ): Promise<MetricsResponse>;
+  fetchFullStats(username: string, options?: RequestOptions): Promise<MetricsResponse>;
+}
+
+async function parseJsonResponse(response: Response): Promise<MetricsResponse> {
+  let data: MetricsResponse & { error?: string };
+  try {
+    data = await response.json();
+  } catch {
+    const err: ApiError = new Error(`Request failed with status code ${response.status}`);
+    err.status = response.status;
+    throw err;
+  }
+
+  if (!response.ok) {
+    const err: ApiError = new Error(
+      data.error || `Request failed with status code ${response.status}`,
+    );
+    err.status = response.status;
+    throw err;
+  }
+
+  return data;
 }
 
 // Real API Implementation
 const RealApiProvider: DataProvider = {
-  async triggerMetrics(username: string) {
+  async triggerMetrics(username: string, options?: RequestOptions) {
     // 1. Handshake: Get short-lived token
     let token = '';
     try {
-      const authResponse = await fetch(`${getApiUrl()}/auth/token`);
+      const authResponse = await fetch(
+        `${getApiUrl()}/auth/token`,
+        options?.signal ? { signal: options.signal } : undefined,
+      );
       if (authResponse.ok) {
         const authData = await authResponse.json();
         token = authData.token;
       }
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw err;
+      }
       console.warn('Auth handshake failed, proceeding without token...', err);
     }
 
@@ -245,29 +284,28 @@ const RealApiProvider: DataProvider = {
         ...(token && { Authorization: `Bearer ${token}` }),
       },
       body: JSON.stringify({ username: username.trim() }),
+      ...(options?.signal ? { signal: options.signal } : {}),
     });
 
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.error || 'Failed to fetch data');
-    }
-
-    return data;
+    return parseJsonResponse(response);
   },
 
-  async pollMetricsStatus(username: string, minFilms: number = 5) {
+  async pollMetricsStatus(username: string, minFilms: number = 5, options?: RequestOptions) {
+    const encodedUsername = encodeURIComponent(username.trim());
     const response = await fetch(
-      `${getApiUrl()}/analysis/status?username=${username}&minFilms=${minFilms}`,
+      `${getApiUrl()}/analysis/status?username=${encodedUsername}&minFilms=${minFilms}`,
+      options?.signal ? { signal: options.signal } : undefined,
     );
-    const data = await response.json();
-    return data;
+    return parseJsonResponse(response);
   },
 
-  async fetchFullStats(username: string) {
-    const response = await fetch(`${getApiUrl()}/analysis/status?username=${username}`);
-    const data = await response.json();
-    return data;
+  async fetchFullStats(username: string, options?: RequestOptions) {
+    const encodedUsername = encodeURIComponent(username.trim());
+    const response = await fetch(
+      `${getApiUrl()}/analysis/status?username=${encodedUsername}`,
+      options?.signal ? { signal: options.signal } : undefined,
+    );
+    return parseJsonResponse(response);
   },
 };
 
@@ -282,29 +320,36 @@ const getMockProvider = async (): Promise<DataProvider> => {
 };
 
 // Facade Methodology
-export async function triggerMetrics(username: string): Promise<MetricsResponse> {
+export async function triggerMetrics(
+  username: string,
+  options?: RequestOptions,
+): Promise<MetricsResponse> {
   if (shouldUseMock) {
     const provider = await getMockProvider();
-    return provider.triggerMetrics(username);
+    return provider.triggerMetrics(username, options);
   }
-  return RealApiProvider.triggerMetrics(username);
+  return RealApiProvider.triggerMetrics(username, options);
 }
 
 export async function pollMetricsStatus(
   username: string,
   minFilms: number = 5,
+  options?: RequestOptions,
 ): Promise<MetricsResponse> {
   if (shouldUseMock) {
     const provider = await getMockProvider();
-    return provider.pollMetricsStatus(username, minFilms);
+    return provider.pollMetricsStatus(username, minFilms, options);
   }
-  return RealApiProvider.pollMetricsStatus(username, minFilms);
+  return RealApiProvider.pollMetricsStatus(username, minFilms, options);
 }
 
-export async function fetchFullStats(username: string): Promise<MetricsResponse> {
+export async function fetchFullStats(
+  username: string,
+  options?: RequestOptions,
+): Promise<MetricsResponse> {
   if (shouldUseMock) {
     const provider = await getMockProvider();
-    return provider.fetchFullStats(username);
+    return provider.fetchFullStats(username, options);
   }
-  return RealApiProvider.fetchFullStats(username);
+  return RealApiProvider.fetchFullStats(username, options);
 }

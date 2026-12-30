@@ -156,7 +156,9 @@ export const useRatingGameStore = create<GameState>((set, get) => ({
       score: 0,
       roundScore: null,
       history: [],
+      movies: [],
       currentMovieIndex: 0,
       isGameOver: false,
+      userStats: null,
     }),
 }));

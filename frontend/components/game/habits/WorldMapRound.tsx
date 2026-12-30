@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ComposableMap,
@@ -19,6 +19,10 @@ import { GAME_SECTION_TITLE_CLASS } from '@/components/game/shared/titleStyles';
 
 const GEO_URL = 'https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json';
 
+// Hoisted module-scope interpolators (avoid re-allocating on every render)
+const WATCH_INTERPOLATOR = interpolateRgb('#F0EBE4', '#E76F51');
+const RATING_INTERPOLATOR = interpolateRgb('#F0EBE4', '#4b5e4e');
+
 // Power scale for color mapping (replaces d3-scale dependency for simplicity)
 function powerScale(value: number, max: number, exponent: number): number {
   if (max <= 0) return 0;
@@ -26,27 +30,22 @@ function powerScale(value: number, max: number, exponent: number): number {
   return Math.pow(normalized, exponent);
 }
 
-// Letterboxd country name → Natural Earth / TopoJSON NAME mapping
-// This handles mismatches between how Letterboxd labels countries vs. how
-// the world-atlas TopoJSON names them.
+// Letterboxd country name -> Natural Earth / TopoJSON NAME mapping (case-insensitive)
 const COUNTRY_NAME_MAP: Record<string, string> = {
   USA: 'United States of America',
   'United States': 'United States of America',
   UK: 'United Kingdom',
-  'South Korea': 'South Korea',
-  'North Korea': 'North Korea',
-  Russia: 'Russia',
   'Czech Republic': 'Czechia',
-  'Hong Kong': 'Hong Kong',
-  Taiwan: 'Taiwan',
-  Palestine: 'Palestine',
   'Ivory Coast': "Côte d'Ivoire",
   'Democratic Republic of the Congo': 'Dem. Rep. Congo',
   'Republic of the Congo': 'Congo',
   'Bosnia and Herzegovina': 'Bosnia and Herz.',
   'Dominican Republic': 'Dominican Rep.',
-  'North Macedonia': 'North Macedonia',
 };
+
+const COUNTRY_NAME_MAP_LOWER = new Map<string, string>(
+  Object.entries(COUNTRY_NAME_MAP).map(([k, v]) => [k.toLowerCase(), v.toLowerCase()]),
+);
 
 interface WorldMapRoundProps {
   onComplete: () => void;
@@ -58,6 +57,106 @@ interface WorldMapRoundProps {
 
 type MapMode = 'watchCount' | 'avgRating';
 type Phase = 'map' | 'analysis';
+
+interface WorldMapCanvasProps {
+  mode: MapMode;
+  countryLookup: Map<string, CountryStat>;
+  maxWatch: number;
+  maxRating: number;
+  onCountryInteract: (evt: React.MouseEvent, geoName: string, stat: CountryStat | null) => void;
+  onCountryLeave: () => void;
+}
+
+/**
+ * Memoized map canvas so updating hover tooltip coordinates does NOT re-render
+ * all 177 <Geography> SVG paths or recompute country colors on mouse movement.
+ */
+const WorldMapCanvas = React.memo(function WorldMapCanvas({
+  mode,
+  countryLookup,
+  maxWatch,
+  maxRating,
+  onCountryInteract,
+  onCountryLeave,
+}: WorldMapCanvasProps) {
+  const getColor = (stat: CountryStat | null) => {
+    if (!stat) return '#E8E4DF'; // Unvisited — warm muted grey
+
+    if (mode === 'watchCount') {
+      const t = powerScale(stat.watchCount, maxWatch, 0.4);
+      return WATCH_INTERPOLATOR(t);
+    }
+
+    if (stat.avgRating <= 0) return '#E8E4DF';
+    const t = powerScale(stat.avgRating, maxRating, 2.5);
+    return RATING_INTERPOLATOR(t);
+  };
+
+  const visitedHoverFill = mode === 'watchCount' ? '#D4533B' : '#3a4d3f';
+
+  return (
+    <ComposableMap
+      projection="geoEqualEarth"
+      projectionConfig={{
+        scale: 155,
+        center: [10, 0],
+      }}
+      width={800}
+      height={450}
+      className="w-full max-h-[75vh] md:max-h-full touch-none"
+      style={{ maxWidth: '100%', maxHeight: '100%' }}
+    >
+      <ZoomableGroup
+        minZoom={1}
+        maxZoom={4}
+        translateExtent={[
+          [-100, -50],
+          [900, 500],
+        ]}
+      >
+        {/* Ocean background */}
+        <Sphere id="ocean-sphere" fill="#F5F1EB" stroke="#D5CFC7" strokeWidth={0.8} />
+        {/* Lat/lon grid — subtle depth cue */}
+        <Graticule stroke="#E0DBD3" strokeWidth={0.3} />
+        <Geographies geography={GEO_URL}>
+          {({ geographies }) =>
+            geographies.map((geo) => {
+              const geoName = geo.properties.name || '';
+              const stat = countryLookup.get(geoName.toLowerCase()) ?? null;
+
+              return (
+                <Geography
+                  key={geo.rsmKey}
+                  geography={geo}
+                  fill={getColor(stat)}
+                  stroke="#C9C3B8"
+                  strokeWidth={0.4}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  onMouseEnter={(evt) => onCountryInteract(evt, geoName, stat)}
+                  onMouseLeave={onCountryLeave}
+                  onClick={(evt) => onCountryInteract(evt, geoName, stat)}
+                  style={{
+                    default: {
+                      outline: 'none',
+                      transition: 'fill 0.3s ease',
+                    },
+                    hover: {
+                      fill: stat ? visitedHoverFill : '#DAD5CD',
+                      outline: 'none',
+                      cursor: stat ? 'pointer' : 'default',
+                    },
+                    pressed: { outline: 'none' },
+                  }}
+                />
+              );
+            })
+          }
+        </Geographies>
+      </ZoomableGroup>
+    </ComposableMap>
+  );
+});
 
 export function WorldMapRound({
   onComplete,
@@ -78,47 +177,40 @@ export function WorldMapRound({
   } | null>(null);
 
   // Helper to calculate safe tooltip coordinates
-  const getSafePosition = (
-    evt: React.MouseEvent,
-    width: number,
-    height: number,
-    offset: number = 10,
-  ) => {
-    const margin = 10;
-    const x = evt.clientX;
-    const y = evt.clientY;
+  const getSafePosition = useCallback(
+    (evt: React.MouseEvent, width: number, height: number, offset: number = 10) => {
+      const margin = 10;
+      const x = evt.clientX;
+      const y = evt.clientY;
 
-    // Default: right side, above cursor
-    let safeX = x + offset;
-    let safeY = y - height - offset;
+      let safeX = x + offset;
+      let safeY = y - height - offset;
 
-    // Check right boundary
-    if (safeX + width > window.innerWidth - margin) {
-      safeX = x - width - offset; // flip to left side
-    }
+      if (safeX + width > window.innerWidth - margin) {
+        safeX = x - width - offset;
+      }
+      if (safeX < margin) {
+        safeX = margin;
+      }
+      if (safeY < margin) {
+        safeY = y + offset;
+      }
 
-    // Check left boundary (if flipped and still off-screen)
-    if (safeX < margin) {
-      safeX = margin;
-    }
+      return { x, y, safeX, safeY };
+    },
+    [],
+  );
 
-    // Check top boundary
-    if (safeY < margin) {
-      safeY = y + offset; // flip to below cursor
-    }
-
-    return { x, y, safeX, safeY };
-  };
-
-  // Build lookup map: normalized country name → CountryStat
+  // O(1) lookup map pre-populated with both Letterboxd names and case-insensitive TopoJSON aliases
   const countryLookup = useMemo(() => {
     const map = new Map<string, CountryStat>();
-    countryStats.forEach((cs) => {
-      // Add both the original name and the mapped name
-      map.set(cs.name.toLowerCase(), cs);
-      const mapped = COUNTRY_NAME_MAP[cs.name];
-      if (mapped) map.set(mapped.toLowerCase(), cs);
-    });
+    for (let i = 0; i < countryStats.length; i++) {
+      const cs = countryStats[i];
+      const lowerName = cs.name.toLowerCase();
+      map.set(lowerName, cs);
+      const mappedLower = COUNTRY_NAME_MAP_LOWER.get(lowerName);
+      if (mappedLower) map.set(mappedLower, cs);
+    }
     return map;
   }, [countryStats]);
 
@@ -132,41 +224,19 @@ export function WorldMapRound({
     [countryStats],
   );
 
-  // Interpolators for color mapping
-  const watchInterpolator = interpolateRgb('#F0EBE4', '#E76F51');
-  const ratingInterpolator = interpolateRgb('#F0EBE4', '#4b5e4e');
+  const handleCountryInteract = useCallback(
+    (evt: React.MouseEvent, geoName: string, stat: CountryStat | null) => {
+      const width = 200;
+      const height = stat ? 150 : 40;
+      const pos = getSafePosition(evt, width, height);
+      setTooltip({ name: geoName, stat, ...pos });
+    },
+    [getSafePosition],
+  );
 
-  const findCountryStat = (geoName: string): CountryStat | null => {
-    // Try direct match first
-    const direct = countryLookup.get(geoName.toLowerCase());
-    if (direct) return direct;
-
-    // Try reverse mapping — check if any COUNTRY_NAME_MAP value matches geo
-    for (const [letterboxdName, topoName] of Object.entries(COUNTRY_NAME_MAP)) {
-      if (topoName.toLowerCase() === geoName.toLowerCase()) {
-        const stat = countryLookup.get(letterboxdName.toLowerCase());
-        if (stat) return stat;
-      }
-    }
-
-    return null;
-  };
-
-  const getColor = (geoName: string) => {
-    const stat = findCountryStat(geoName);
-    if (!stat) return '#E8E4DF'; // Unvisited — warm muted grey
-
-    if (mode === 'watchCount') {
-      // Soft power curve (exponent 0.4) — even low values show noticeable color
-      const t = powerScale(stat.watchCount, maxWatch, 0.4);
-      return watchInterpolator(t);
-    } else {
-      if (stat.avgRating <= 0) return '#E8E4DF';
-      // Sharp power curve (exponent 2.5) — only high ratings get strong color
-      const t = powerScale(stat.avgRating, maxRating, 2.5);
-      return ratingInterpolator(t);
-    }
-  };
+  const handleCountryLeave = useCallback(() => {
+    setTooltip(null);
+  }, []);
 
   // Analysis data
   const sortedByWatch = useMemo(
@@ -256,84 +326,14 @@ export function WorldMapRound({
         transition={{ delay: 0.2, duration: 0.6 }}
         className="flex-1 min-h-0 relative w-full flex items-center justify-center overflow-hidden"
       >
-        <ComposableMap
-          projection="geoEqualEarth"
-          projectionConfig={{
-            scale: 155,
-            center: [10, 0],
-          }}
-          width={800}
-          height={450}
-          className="w-full max-h-[75vh] md:max-h-full touch-none"
-          style={{ maxWidth: '100%', maxHeight: '100%' }}
-        >
-          <ZoomableGroup
-            minZoom={1}
-            maxZoom={4}
-            translateExtent={[
-              [-100, -50],
-              [900, 500],
-            ]}
-          >
-            {/* Ocean background */}
-            <Sphere id="ocean-sphere" fill="#F5F1EB" stroke="#D5CFC7" strokeWidth={0.8} />
-            {/* Lat/lon grid — subtle depth cue */}
-            <Graticule stroke="#E0DBD3" strokeWidth={0.3} />
-            <Geographies geography={GEO_URL}>
-              {({ geographies }) =>
-                geographies.map((geo) => {
-                  const geoName = geo.properties.name || '';
-                  const stat = findCountryStat(geoName);
-
-                  return (
-                    <Geography
-                      key={geo.rsmKey}
-                      geography={geo}
-                      fill={getColor(geoName)}
-                      stroke="#C9C3B8"
-                      strokeWidth={0.4}
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                      onMouseEnter={(evt) => {
-                        const width = 200; // rough max width
-                        const height = stat ? 150 : 40;
-                        const pos = getSafePosition(evt, width, height);
-                        setTooltip({
-                          name: geoName,
-                          stat,
-                          ...pos,
-                        });
-                      }}
-                      onMouseLeave={() => setTooltip(null)}
-                      onClick={(evt) => {
-                        const width = 200;
-                        const height = stat ? 150 : 40;
-                        const pos = getSafePosition(evt, width, height);
-                        setTooltip({
-                          name: geoName,
-                          stat,
-                          ...pos,
-                        });
-                      }}
-                      style={{
-                        default: {
-                          outline: 'none',
-                          transition: 'fill 0.3s ease',
-                        },
-                        hover: {
-                          fill: stat ? (mode === 'watchCount' ? '#D4533B' : '#3a4d3f') : '#DAD5CD',
-                          outline: 'none',
-                          cursor: stat ? 'pointer' : 'default',
-                        },
-                        pressed: { outline: 'none' },
-                      }}
-                    />
-                  );
-                })
-              }
-            </Geographies>
-          </ZoomableGroup>
-        </ComposableMap>
+        <WorldMapCanvas
+          mode={mode}
+          countryLookup={countryLookup}
+          maxWatch={maxWatch}
+          maxRating={maxRating}
+          onCountryInteract={handleCountryInteract}
+          onCountryLeave={handleCountryLeave}
+        />
 
         {/* Mobile Interaction Hint */}
         <div className="absolute top-4 right-4 md:hidden pointer-events-none bg-background/50 backdrop-blur-sm rounded-full px-3 py-1 flex items-center gap-1.5 border border-primary/10">
@@ -499,7 +499,7 @@ function CountryAnalysis({
         <ScorePanel
           score={currentScore}
           pointsEarned={null}
-          maxScore={100}
+          maxScore={60}
           size="lg"
           position="static"
           showMaxScore={true}

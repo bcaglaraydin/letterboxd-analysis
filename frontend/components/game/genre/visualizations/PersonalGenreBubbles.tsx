@@ -1,14 +1,17 @@
 'use client';
 
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { Film, Sparkles as SparklesIcon, ZoomIn } from 'lucide-react';
+import { Sparkles as SparklesIcon, ZoomIn } from 'lucide-react';
 import * as d3 from 'd3';
 import { GenreStat, GenreInsight } from '@/lib/api';
 import { AnimatePresence, motion } from 'framer-motion';
 
 import { BubblePosterStrip } from './BubblePosterStrip';
 import { GAME_SECTION_TITLE_CLASS } from '@/components/game/shared/titleStyles';
+
+// Static Lucide Film SVG string (eliminates pulling react-dom/server into the client bundle)
+const FILM_ICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-film"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/></svg>';
 
 interface BubbleNode extends d3.SimulationNodeDatum {
   id: string;
@@ -93,9 +96,10 @@ export function PersonalGenreBubbles({ data, insights }: PersonalGenreBubblesPro
     return { nodes, getGenreBaseColor, minRating, maxRating };
   }, [data, dimensions.width]);
 
-  // 2. Handle Resize
+  // 2. Handle Resize (debounced to avoid re-running 300 D3 force ticks on every resize pixel)
   useEffect(() => {
-    const handleResize = () => {
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    const measure = () => {
       if (containerRef.current) {
         setDimensions({
           width: containerRef.current.clientWidth,
@@ -104,9 +108,17 @@ export function PersonalGenreBubbles({ data, insights }: PersonalGenreBubblesPro
       }
     };
 
-    handleResize();
+    const handleResize = () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(measure, 120);
+    };
+
+    measure();
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      if (resizeTimer) clearTimeout(resizeTimer);
+    };
   }, []);
 
   // Zoom: Pinch (mobile) + Scroll Wheel (desktop)
@@ -402,7 +414,7 @@ export function PersonalGenreBubbles({ data, insights }: PersonalGenreBubblesPro
            <span class="font-serif font-semibold">★ ${d.genre.userAvgRating.toFixed(1)}</span>
            <div class="w-px bg-white/40" style="height:${dividerH}px"></div>
            <div class="flex items-center" style="gap:${innerGap}px">
-             ${renderToStaticMarkup(<Film size="1em" strokeWidth={2.5} />)}
+             ${FILM_ICON_SVG}
              <span class="font-sans font-medium leading-none mt-[1px]">${d.genre.userWatchCount}</span>
            </div>`;
       });

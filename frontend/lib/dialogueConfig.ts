@@ -3,9 +3,6 @@
  * Values are in seconds.
  */
 export const DIALOGUE_TIMING = {
-  /** Delay between consecutive phrases appearing in a sequence. */
-  STEP_DELAY: 1.2,
-
   /** Duration of the fade-in animation for a phrase. */
   FADE_DURATION: 0.8,
 

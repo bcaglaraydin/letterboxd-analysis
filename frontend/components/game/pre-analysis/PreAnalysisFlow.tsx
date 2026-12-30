@@ -1,22 +1,49 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { Loader2 } from 'lucide-react';
 import { EntryDialogue } from './EntryDialogue';
 import { QuestionView } from './QuestionView';
 import { questions } from './questions';
 import { Button } from '@/components/ui/button';
 import { GameDialogue } from '../shared/GameDialogue';
+import { useUserStore } from '@/store/core/userStore';
+import { useExperienceStore } from '@/store/core/experienceStore';
+import { usePollingStore } from '@/store/core/pollingStore';
 
 interface PreAnalysisFlowProps {
   onComplete: () => void;
   isBackendReady: boolean;
+  onReset?: () => void;
 }
 
 type FlowStep = 'dialogue' | 'questions' | 'waiting' | 'early-exit-confirmation' | 'ready-to-start';
 
-export const PreAnalysisFlow: React.FC<PreAnalysisFlowProps> = ({ onComplete, isBackendReady }) => {
+export const PreAnalysisFlow: React.FC<PreAnalysisFlowProps> = ({
+  onComplete,
+  isBackendReady,
+  onReset,
+}) => {
   const [step, setStep] = useState<FlowStep>('dialogue');
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [score, setScore] = useState(0);
+  const backgroundStatus = useUserStore((s) => s.backgroundStatus);
+  const backgroundError = useUserStore((s) => s.backgroundError);
+  const username = useUserStore((s) => s.username);
+
+  const handleStartOver = () => {
+    useExperienceStore.getState().resetExperience();
+    useUserStore.getState().resetUser();
+    onReset?.();
+  };
+
+  const handleRetryPolling = () => {
+    if (!username) {
+      handleStartOver();
+      return;
+    }
+    useUserStore.getState().setProcessing(username);
+    usePollingStore.getState().start(username, { immediate: true });
+  };
   // Randomize questions with specific rules
   const [shuffledQuestions] = useState(() => {
     // 1. Simple shuffle first
@@ -122,7 +149,42 @@ export const PreAnalysisFlow: React.FC<PreAnalysisFlowProps> = ({ onComplete, is
     }
   }, [step, isBackendReady]);
 
-  // ... (Lines 112-120)
+  // Surface background polling error cleanly with an explicit retry/reset path
+  if (backgroundStatus === 'error') {
+    return (
+      <div className="flex flex-col items-center justify-center max-w-md mx-auto text-center space-y-6 p-6">
+        <p className="text-xl md:text-2xl font-serif text-primary leading-relaxed">
+          {backgroundError || 'Something went wrong while analyzing your profile.'}
+        </p>
+        <div className="flex flex-col sm:flex-row gap-3 w-full justify-center">
+          {username && (
+            <Button onClick={handleRetryPolling} className="px-6 py-5 text-base font-sans">
+              Retry Connection
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            onClick={handleStartOver}
+            className="px-6 py-5 text-base font-sans"
+          >
+            Start Over
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  // Waiting UI when user finished pre-analysis questions before backend became ready
+  if (step === 'waiting') {
+    return (
+      <div className="flex flex-col items-center justify-center text-center space-y-4 p-6">
+        <Loader2 className="w-10 h-10 animate-spin text-primary" />
+        <p className="text-xl md:text-2xl font-serif text-primary">
+          Finishing up your film analysis...
+        </p>
+      </div>
+    );
+  }
 
   // Early Exit Confirmation UI
   if (step === 'early-exit-confirmation') {

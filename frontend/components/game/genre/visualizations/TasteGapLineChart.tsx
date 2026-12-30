@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import { motion } from 'framer-motion';
 import * as d3 from 'd3';
 import { Star } from 'lucide-react';
@@ -11,46 +11,56 @@ interface TasteGapLineProps {
 }
 
 export function TasteGapLine({ data }: TasteGapLineProps) {
-  // Sort by Divergence (User - Community) descending
-  // Top: User loves it much more than community (Positive)
-  // Bottom: User likes it much less than community (Negative)
-  const sortedData = [...data].sort((a, b) => {
-    const diffA = a.userAvgRating - a.communityAvgRating;
-    const diffB = b.userAvgRating - b.communityAvgRating;
-    return diffB - diffA;
-  });
+  const { sortedData, scale, positiveColorScale, negativeColorScale } = useMemo(() => {
+    // Sort by Divergence (User - Community) descending
+    const sorted = [...data].sort(
+      (a, b) => b.userAvgRating - b.communityAvgRating - (a.userAvgRating - a.communityAvgRating),
+    );
 
-  // Dynamic Scale Calculation for Position
-  const allValues = sortedData.flatMap((d) => [d.userAvgRating, d.communityAvgRating]);
-  const minVal = Math.min(...allValues);
-  const maxVal = Math.max(...allValues);
+    let minVal = 5;
+    let maxVal = 0;
+    let maxDiff = 0;
 
-  const PADDING = 0.4;
-  const domainMin = Math.max(0, minVal - PADDING);
-  const domainMax = Math.min(5, maxVal + PADDING);
+    for (let i = 0; i < sorted.length; i++) {
+      const d = sorted[i];
+      if (d.userAvgRating < minVal) minVal = d.userAvgRating;
+      if (d.userAvgRating > maxVal) maxVal = d.userAvgRating;
+      if (d.communityAvgRating < minVal) minVal = d.communityAvgRating;
+      if (d.communityAvgRating > maxVal) maxVal = d.communityAvgRating;
+      const diff = Math.abs(d.userAvgRating - d.communityAvgRating);
+      if (diff > maxDiff) maxDiff = diff;
+    }
 
-  const scale = d3.scaleLinear().domain([domainMin, domainMax]).range([0, 100]);
+    if (sorted.length === 0) {
+      minVal = 0;
+      maxVal = 5;
+    }
 
-  // Dynamic Color Scales for Divergence
-  // Calculate max divergence to normalize color intensity
-  const maxDiff = Math.max(
-    ...sortedData.map((d) => Math.abs(d.userAvgRating - d.communityAvgRating)),
-  );
+    const PADDING = 0.4;
+    const domainMin = Math.max(0, minVal - PADDING);
+    const domainMax = Math.min(5, maxVal + PADDING);
 
-  // Color interpolators
-  // Positive (Green): Neutral -> Deep Sage
-  const positiveColorScale = d3
-    .scaleLinear<string>()
-    .domain([0, maxDiff || 1])
-    .range(['#A5A58D', '#2A9D8F'])
-    .interpolate(d3.interpolateRgb);
+    const posScale = d3
+      .scaleLinear<string>()
+      .domain([0, maxDiff || 1])
+      .range(['#A5A58D', '#2A9D8F'])
+      .interpolate(d3.interpolateRgb);
 
-  // Negative (Red): Neutral -> Terracotta
-  const negativeColorScale = d3
-    .scaleLinear<string>()
-    .domain([0, maxDiff || 1])
-    .range(['#A5A58D', '#E76F51'])
-    .interpolate(d3.interpolateRgb);
+    const negScale = d3
+      .scaleLinear<string>()
+      .domain([0, maxDiff || 1])
+      .range(['#A5A58D', '#E76F51'])
+      .interpolate(d3.interpolateRgb);
+
+    return {
+      sortedData: sorted,
+      scale: d3.scaleLinear().domain([domainMin, domainMax]).range([0, 100]),
+      positiveColorScale: posScale,
+      negativeColorScale: negScale,
+    };
+  }, [data]);
+
+  if (sortedData.length === 0) return null;
 
   return (
     <div className="flex flex-col gap-2 md:gap-4 w-full">
@@ -62,10 +72,11 @@ export function TasteGapLine({ data }: TasteGapLineProps) {
         const diff = genre.userAvgRating - genre.communityAvgRating;
         const isPositiveDivergence = diff > 0;
 
-        // Calculate color based on magnitude
-        const gapColor = isPositiveDivergence
+        // Convert d3 rgb(...) string to valid hex so alpha suffixes (20/66) emit valid CSS
+        const rawGapColor = isPositiveDivergence
           ? positiveColorScale(Math.abs(diff))
           : negativeColorScale(Math.abs(diff));
+        const gapColor = d3.color(rawGapColor)?.formatHex() || rawGapColor;
 
         return (
           <div

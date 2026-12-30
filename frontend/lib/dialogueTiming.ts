@@ -139,6 +139,19 @@ export function calculateDialogueTiming(
   emotion: EmotionalWeight = 'normal',
 ): DialogueTiming {
   const charCount = text.length;
+  if (charCount === 0) {
+    return {
+      text,
+      totalDuration: 0,
+      perCharacterDelay: MIN_CHAR_DELAY,
+      perWordDelay: 0,
+      pauses: [],
+      totalPauseTime: 0,
+      charCount: 0,
+      wordCount: 0,
+    };
+  }
+
   const wordCount = text.trim().split(/\s+/).filter(Boolean).length;
   const emotionMul = EMOTION_MULTIPLIERS[emotion];
 
@@ -208,76 +221,4 @@ export function calculateDialogueTiming(
     charCount,
     wordCount,
   };
-}
-
-// ─── Batch Processing ───────────────────────────────────────────────────────
-
-/**
- * Calculate timing for multiple dialogue lines at once.
- * Useful for processing an entire scene or dialogue sequence.
- */
-export function calculateDialogueTimings(
-  lines: Array<{ text: string; emotion?: EmotionalWeight }>,
-): DialogueTiming[] {
-  return lines.map(({ text, emotion }) => calculateDialogueTiming(text, emotion));
-}
-
-// ─── Cumulative Delay Helpers ───────────────────────────────────────────────
-
-/**
- * For a sequence of dialogue lines that play one after another,
- * calculates the cumulative start time for each line.
- *
- * @param timings  - Array of DialogueTiming objects (in order)
- * @param gapMs    - Gap between lines finishing and the next starting (default: 300ms)
- * @returns        Array of start times in ms (same length as timings)
- *
- * @example
- * ```ts
- * const timings = calculateDialogueTimings([
- *   { text: "Hello." },
- *   { text: "Welcome to the game." },
- * ]);
- * const starts = getCumulativeStartTimes(timings);
- * // → [0, timings[0].totalDuration + 300]
- * ```
- */
-export function getCumulativeStartTimes(timings: DialogueTiming[], gapMs: number = 300): number[] {
-  const starts: number[] = [];
-  let cursor = 0;
-
-  for (let i = 0; i < timings.length; i++) {
-    starts.push(cursor);
-    cursor += timings[i].totalDuration + gapMs;
-  }
-
-  return starts;
-}
-
-// ─── Step Delay Converter ───────────────────────────────────────────────────
-
-/**
- * Converts a DialogueTiming into a Framer Motion step delay value (seconds).
- * This bridges the new timing engine with the existing DIALOGUE_TIMING.STEP_DELAY
- * pattern used throughout the codebase.
- *
- * @param timing - A DialogueTiming object
- * @returns      Duration in seconds suitable for Framer Motion delay
- */
-export function toStepDelay(timing: DialogueTiming): number {
-  return Number((timing.totalDuration / 1000).toFixed(2));
-}
-
-/**
- * For an array of dialogue lines, returns the step delays as an array of seconds.
- * Each value represents how long to wait before showing the NEXT line.
- *
- * Integrates with the existing `sequentialFade` / `sequentialSlide` variant pattern:
- * ```ts
- * const stepDelays = toStepDelays(timings);
- * // Use stepDelays[i] as the custom delay for motion.div at index i
- * ```
- */
-export function toStepDelays(timings: DialogueTiming[]): number[] {
-  return timings.map((t) => toStepDelay(t));
 }

@@ -101,6 +101,7 @@ export const useTasteStore = create<TasteState>((set, get) => ({
       isStep2Revealed: false,
       guessPopularity: 0.5,
       guessAlignment: 0.3,
+      movies: [],
       score: 0,
       step1Score: 0,
       step2Score: 0,

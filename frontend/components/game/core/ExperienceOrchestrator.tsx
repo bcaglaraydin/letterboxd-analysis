@@ -13,9 +13,10 @@ import { JourneyRecap } from '@/components/game/recap/JourneyRecap';
 import { OutroDialogue } from '@/components/game/recap/OutroDialogue';
 import { TasteMatchesAnalysis } from '@/components/game/taste-match/TasteMatchesAnalysis';
 import { useUserStore } from '@/store/core/userStore';
+import { usePollingStore } from '@/store/core/pollingStore';
+import { Button } from '@/components/ui/button';
 import { Loader2 } from 'lucide-react';
 import { GAME_PHASES } from '@/lib/gameTypes';
-import { DebugControls } from '../../debug/DebugControls';
 
 export const ExperienceOrchestrator = () => {
   const currentPhase = useExperienceStore((s) => s.currentPhase);
@@ -23,6 +24,22 @@ export const ExperienceOrchestrator = () => {
   const completeGenreGame = useExperienceStore((s) => s.completeGenreGame);
   const completeThemeExperience = useExperienceStore((s) => s.completeThemeExperience);
   const backgroundStatus = useUserStore((s) => s.backgroundStatus);
+  const backgroundError = useUserStore((s) => s.backgroundError);
+  const username = useUserStore((s) => s.username);
+
+  const handleStartOver = () => {
+    useExperienceStore.getState().resetExperience();
+    useUserStore.getState().resetUser();
+  };
+
+  const handleRetryAnalysis = () => {
+    if (!username) {
+      handleStartOver();
+      return;
+    }
+    useUserStore.getState().setProcessing(username);
+    usePollingStore.getState().start(username, { immediate: true });
+  };
 
   const completeRatingGameHandler = (score: number) => {
     completeRatingGame(score);
@@ -63,7 +80,23 @@ export const ExperienceOrchestrator = () => {
             exit={{ opacity: 0 }}
             className="w-full h-full"
           >
-            {backgroundStatus !== 'ready' ? (
+            {backgroundStatus === 'error' ? (
+              <div className="w-full h-[100dvh] flex flex-col items-center justify-center space-y-5 px-6 text-center">
+                <p className="text-xl font-serif text-primary max-w-md">
+                  {backgroundError || 'Connection lost while analyzing the rest of your movies.'}
+                </p>
+                <div className="flex gap-3">
+                  {username && (
+                    <Button onClick={handleRetryAnalysis} className="font-sans">
+                      Retry Connection
+                    </Button>
+                  )}
+                  <Button variant="outline" onClick={handleStartOver} className="font-sans">
+                    Start Over
+                  </Button>
+                </div>
+              </div>
+            ) : backgroundStatus !== 'ready' ? (
               <div className="w-full h-[100dvh] flex flex-col items-center justify-center space-y-4">
                 <Loader2 className="w-12 h-12 animate-spin text-primary" />
                 <p className="text-xl font-serif text-primary">
@@ -162,7 +195,6 @@ export const ExperienceOrchestrator = () => {
           </motion.div>
         )}
       </AnimatePresence>
-      <DebugControls />
     </div>
   );
 };

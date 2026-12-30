@@ -2,6 +2,16 @@ import { create } from 'zustand';
 import { fetchFullStats as apiFetchFullStats } from '@/lib/api';
 import type { UserStats, GenreGameData } from '@/lib/api';
 
+// Lightweight cleanup registry so pollingStore can detach timers/listeners on resetUser() without circular imports
+const resetUserCleanupListeners = new Set<() => void>();
+
+export function registerResetUserCleanup(listener: () => void): () => void {
+  resetUserCleanupListeners.add(listener);
+  return () => {
+    resetUserCleanupListeners.delete(listener);
+  };
+}
+
 interface UserState {
   username: string | null;
   userStats: UserStats | null;
@@ -10,7 +20,8 @@ interface UserState {
     userFavorites: { slug: string; posterUrl: string; title: string }[];
     matchCount: number;
   };
-  backgroundStatus: 'idle' | 'processing' | 'partial_ready' | 'ready';
+  backgroundStatus: 'idle' | 'processing' | 'partial_ready' | 'ready' | 'error';
+  backgroundError: string | null;
   hasStartedGame: boolean;
   hasSeenFakeScorePrank: boolean;
   hasSeenSuccessDialog: boolean;
@@ -26,6 +37,7 @@ interface UserState {
   setProcessing: (username: string) => void;
   setPartialReady: () => void;
   setReady: () => void;
+  setError: (message: string) => void;
   setStartedGame: (started: boolean) => void;
   setHasSeenFakeScorePrank: (seen: boolean) => void;
   setHasSeenSuccessDialog: (seen: boolean) => void;
@@ -38,6 +50,7 @@ export const useUserStore = create<UserState>((set, get) => ({
   userStats: null,
   tasteMatch: { matches: [], userFavorites: [], matchCount: 0 },
   backgroundStatus: 'idle',
+  backgroundError: null,
   hasStartedGame: false,
   hasSeenFakeScorePrank: false,
   hasSeenSuccessDialog: false,
@@ -46,23 +59,28 @@ export const useUserStore = create<UserState>((set, get) => ({
   setUserStats: (userStats) => set({ userStats }),
   setTasteMatch: (tasteMatch) => set({ tasteMatch }),
 
-  setProcessing: (username) => set({ backgroundStatus: 'processing', username }),
-  setPartialReady: () => set({ backgroundStatus: 'partial_ready' }),
-  setReady: () => set({ backgroundStatus: 'ready' }),
+  setProcessing: (username) =>
+    set({ backgroundStatus: 'processing', backgroundError: null, username }),
+  setPartialReady: () => set({ backgroundStatus: 'partial_ready', backgroundError: null }),
+  setReady: () => set({ backgroundStatus: 'ready', backgroundError: null }),
+  setError: (message) => set({ backgroundStatus: 'error', backgroundError: message }),
   setStartedGame: (started) => set({ hasStartedGame: started }),
   setHasSeenFakeScorePrank: (seen) => set({ hasSeenFakeScorePrank: seen }),
   setHasSeenSuccessDialog: (seen) => set({ hasSeenSuccessDialog: seen }),
 
-  resetUser: () =>
+  resetUser: () => {
+    resetUserCleanupListeners.forEach((cleanup) => cleanup());
     set({
       username: null,
       userStats: null,
       tasteMatch: { matches: [], userFavorites: [], matchCount: 0 },
       backgroundStatus: 'idle',
+      backgroundError: null,
       hasStartedGame: false,
       hasSeenFakeScorePrank: false,
       hasSeenSuccessDialog: false,
-    }),
+    });
+  },
 
   fetchFullStats: async () => {
     const { username, userStats } = get();

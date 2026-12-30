@@ -119,24 +119,31 @@ export const ScorePanel: React.FC<ScorePanelProps> = ({
     if (displayScore === score) return;
 
     const direction = score > displayScore ? 1 : -1;
+    let timer: ReturnType<typeof setInterval> | null = null;
 
     // Delay start to match flying animation arrival
     const startTimeout = setTimeout(() => {
-      const timer = setInterval(() => {
+      timer = setInterval(() => {
         setDisplayScore((prev) => {
           const next = prev + direction;
           if ((direction > 0 && next >= score) || (direction < 0 && next <= score)) {
-            clearInterval(timer);
+            if (timer) {
+              clearInterval(timer);
+              timer = null;
+            }
             return score;
           }
           return next;
         });
       }, countSpeed);
-
-      return () => clearInterval(timer);
     }, effectiveAnimationDelay);
 
-    return () => clearTimeout(startTimeout);
+    return () => {
+      clearTimeout(startTimeout);
+      if (timer) {
+        clearInterval(timer);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [score]);
 
