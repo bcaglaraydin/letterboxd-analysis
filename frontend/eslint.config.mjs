@@ -10,6 +10,7 @@ const eslintConfig = [
       '**/.next/**',
       '**/out/**',
       '**/node_modules/**',
+      '**/coverage/**',
       '**/playwright-report/**',
       '**/playwright-report-*/**',
       '**/playwright-artifacts/**',

@@ -1,4 +1,7 @@
 node_modules
+package-lock.json
+data/
+scratch/
 debug.html
 debug_film.html
 debug_artifacts/

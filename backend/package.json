@@ -16,10 +16,12 @@
     "test:watch": "vitest",
     "verify": "vitest run tests/integration && vitest run tests/e2e",
     "server": "node --watch server.js",
-    "lint": "eslint .",
-    "lint:fix": "eslint . --fix",
-    "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "lint": "eslint . --cache --cache-strategy content",
+    "lint:fix": "eslint . --cache --cache-strategy content --fix",
+    "lint:nocache": "eslint . --no-cache",
+    "format": "prettier --write --cache .",
+    "format:check": "prettier --check --cache .",
+    "check": "npm run lint && npm run format:check && npm run test:unit"
   },
   "author": "",
   "license": "ISC",

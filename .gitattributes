@@ -1,20 +1,22 @@
-# Handle line endings automatically for files detected as text
-# and leave binary files untouched.
-* text=auto
+# Handle line endings automatically and enforce LF for text files across OSes
+# (prevents Windows core.autocrlf=true from introducing CRLF lint/Docker failures)
+* text=auto eol=lf
 
-# Explicitly declare text files to ensure consistent behavior
-*.ts text
-*.tsx text
-*.js text
-*.mjs text
-*.json text
-*.css text
-*.md text
-*.yaml text
-*.yml text
-*.html text
-*.tf text
-*.hcl text
+# Explicitly declare text files to ensure consistent LF behavior
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.json text eol=lf
+*.css text eol=lf
+*.md text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.html text eol=lf
+*.tf text eol=lf
+*.hcl text eol=lf
+Dockerfile* text eol=lf
 
 # Shell scripts should always have LF (required for Unix/Git Bash)
 *.sh text eol=lf

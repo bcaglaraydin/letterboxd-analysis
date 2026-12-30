@@ -6,6 +6,10 @@ node_modules/
 # Testing
 coverage/
 
+# Tool caches
+.eslintcache
+*.tsbuildinfo
+
 # Next.js
 .next/
 out/
@@ -46,6 +50,9 @@ yarn-error.log*
 
 # Debug Artifacts
 **/debug_artifacts/
+
+# Local scraped user datasets (never commit third-party Letterboxd data)
+backend/data/
 
 .agent/
 

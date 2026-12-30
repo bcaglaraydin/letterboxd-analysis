@@ -4,11 +4,11 @@ import prettierPlugin from 'eslint-plugin-prettier';
 import globals from 'globals';
 
 export default [
+  {
+    ignores: ['node_modules/', 'dist/', 'coverage/', 'debug_artifacts/', 'data/', 'scratch/'],
+  },
   js.configs.recommended,
   eslintConfigPrettier,
-  {
-    ignores: ['node_modules/', 'dist/', 'coverage/', 'debug_artifacts/'],
-  },
   {
     plugins: {
       prettier: prettierPlugin,
