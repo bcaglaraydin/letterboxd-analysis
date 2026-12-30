@@ -74,39 +74,3 @@ export async function mockTriggerMetrics(
     }
   });
 }
-
-/**
- * Mocks the background polling endpoint `GET /api/analysis/status`
- */
-export async function mockPollingStatus(
-  page: Page,
-  sequence: ('processing' | 'partial_ready' | 'ready')[],
-) {
-  let callCount = 0;
-  await page.route(/\/analysis\/status(\/|\?|$)/, async (route: Route) => {
-    const status = sequence[Math.min(callCount, sequence.length - 1)];
-    callCount++;
-
-    if (status === 'processing') {
-      return route.fulfill({ status: 200, json: { status: 'processing' } });
-    }
-    if (status === 'partial_ready') {
-      return route.fulfill({
-        status: 200,
-        json: {
-          status: 'partial_ready',
-          ratingGame: { movies: MOCK_RATING_MOVIES },
-        },
-      });
-    }
-    if (status === 'ready') {
-      return route.fulfill({
-        status: 200,
-        json: {
-          status: 'ready',
-          userStats: MOCK_USER_STATS,
-        },
-      });
-    }
-  });
-}

@@ -1,68 +1,35 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { shuffle } from '../array.js';
 
 describe('shuffle', () => {
-  describe('basic functionality', () => {
-    it('returns an array with the same length', () => {
-      const input = [1, 2, 3, 4, 5];
-      const result = shuffle([...input]);
-
-      expect(result).toHaveLength(input.length);
-    });
-
-    it('contains all original elements', () => {
-      const input = [1, 2, 3, 4, 5];
-      const result = shuffle([...input]);
-
-      expect(result.sort()).toEqual(input.sort());
-    });
-
-    it('modifies the array in place', () => {
-      const input = [1, 2, 3, 4, 5];
-      const result = shuffle(input);
-
-      expect(result).toBe(input); // Same reference
-    });
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  describe('edge cases', () => {
-    it('handles empty array', () => {
-      const result = shuffle([]);
+  it('mutates the array in place while preserving all elements', () => {
+    const input = [1, 2, 3, 4, 5, 10];
+    const result = shuffle(input);
 
-      expect(result).toEqual([]);
-    });
-
-    it('handles single element array', () => {
-      const result = shuffle([42]);
-
-      expect(result).toEqual([42]);
-    });
-
-    it('handles two element array', () => {
-      const input = [1, 2];
-      const result = shuffle([...input]);
-
-      expect(result).toHaveLength(2);
-      expect(result.sort()).toEqual([1, 2]);
-    });
+    expect(result).toBe(input);
+    expect([...result].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 10]);
   });
 
-  describe('randomness', () => {
-    it('actually shuffles the array (not identity)', () => {
-      // Run multiple times to verify shuffling occurs
-      // With 10 elements, probability of no change is 1/10! ≈ 0.00003%
-      const input = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-      let hasChanged = false;
+  it('handles empty and single-element arrays without mutation issues', () => {
+    expect(shuffle([])).toEqual([]);
+    expect(shuffle([42])).toEqual([42]);
+  });
 
-      for (let i = 0; i < 10; i++) {
-        const result = shuffle([...input]);
-        if (JSON.stringify(result) !== JSON.stringify(input)) {
-          hasChanged = true;
-          break;
-        }
-      }
+  it('performs an unbiased Fisher-Yates permutation deterministically', () => {
+    // Sequence: i=3 -> j=0, i=2 -> j=1, i=1 -> j=0
+    const randomValues = [0, 0.5, 0];
+    let idx = 0;
+    vi.spyOn(Math, 'random').mockImplementation(() => randomValues[idx++]);
 
-      expect(hasChanged).toBe(true);
-    });
+    const result = shuffle([1, 2, 3, 4]);
+
+    // Step i=3, j=floor(0*4)=0: [4, 2, 3, 1]
+    // Step i=2, j=floor(0.5*3)=1: [4, 3, 2, 1]
+    // Step i=1, j=floor(0*2)=0: [3, 4, 2, 1]
+    expect(result).toEqual([3, 4, 2, 1]);
   });
 });

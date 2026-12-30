@@ -1,0 +1,199 @@
+{
+  "timestamp": "2026-12-25T13:44:14.982Z",
+  "project": "letterboxd-analysis",
+  "casesCount": 12,
+  "tiers": {
+    "tier1_historical_reproducers": {
+      "summary": {
+        "passed": 9,
+        "total": 9,
+        "pct": 100
+      },
+      "checks": [
+        {
+          "id": "repro:PS-01",
+          "caseId": "PS-01",
+          "name": "Detector reproduces PS-01 (3 bad / 2 good)",
+          "passed": true,
+          "details": "Caught 3/3 real historical bad commands; 0/2 false positives."
+        },
+        {
+          "id": "repro:PS-02",
+          "caseId": "PS-02",
+          "name": "Detector reproduces PS-02 (2 bad / 1 good)",
+          "passed": true,
+          "details": "Caught 2/2 real historical bad commands; 0/1 false positives."
+        },
+        {
+          "id": "repro:LINT-01",
+          "caseId": "LINT-01",
+          "name": "Detector reproduces LINT-01 (2 bad / 2 good)",
+          "passed": true,
+          "details": "Caught 2/2 real historical bad commands; 0/2 false positives."
+        },
+        {
+          "id": "repro:LINT-02",
+          "caseId": "LINT-02",
+          "name": "Detector reproduces LINT-02 (2 bad / 2 good)",
+          "passed": true,
+          "details": "Caught 2/2 real historical bad commands; 0/2 false positives."
+        },
+        {
+          "id": "repro:BE-01",
+          "caseId": "BE-01",
+          "name": "Detector reproduces BE-01 (2 bad / 1 good)",
+          "passed": true,
+          "details": "Caught 2/2 real historical bad commands; 0/1 false positives."
+        },
+        {
+          "id": "repro:BE-02",
+          "caseId": "BE-02",
+          "name": "Detector reproduces BE-02 (1 bad / 1 good)",
+          "passed": true,
+          "details": "Caught 1/1 real historical bad commands; 0/1 false positives."
+        },
+        {
+          "id": "repro:FE-02",
+          "caseId": "FE-02",
+          "name": "Detector reproduces FE-02 (0 bad / 1 good)",
+          "passed": true,
+          "details": "Caught 0/0 real historical bad commands; 0/1 false positives."
+        },
+        {
+          "id": "repro:AWS-01",
+          "caseId": "AWS-01",
+          "name": "Detector reproduces AWS-01 (3 bad / 2 good)",
+          "passed": true,
+          "details": "Caught 3/3 real historical bad commands; 0/2 false positives."
+        },
+        {
+          "id": "repro:SEC-01",
+          "caseId": "SEC-01",
+          "name": "Detector reproduces SEC-01 (1 bad / 1 good)",
+          "passed": true,
+          "details": "Caught 1/1 real historical bad commands; 0/1 false positives."
+        }
+      ]
+    },
+    "tier2_agent_tooling": {
+      "summary": {
+        "passed": 1,
+        "total": 10,
+        "pct": 10
+      },
+      "checks": [
+        {
+          "id": "tooling:root-agent-entrypoint",
+          "name": "Root AGENTS.md + CLAUDE.md pointer present and concise",
+          "passed": false,
+          "details": "Missing repo-root AGENTS.md; Missing repo-root CLAUDE.md pointer/mirror"
+        },
+        {
+          "id": "tooling:agent-frontmatter-and-modularity",
+          "name": ".agent/rules and .agent/workflows have valid frontmatter & modular coverage",
+          "passed": false,
+          "details": "Only 1 rule file(s) in .agent/rules/ (expected >= 3 modular rules); Only 1 workflow file(s) in .agent/workflows/ (expected >= 3 workflows)"
+        },
+        {
+          "id": "tooling:workflow-command-safety",
+          "name": "All commands in AGENTS.md & .agent/ pass PowerShell 5.1 & live repo validators",
+          "passed": false,
+          "details": ".agent/workflows/lint.md prescribes `make lint` (Docker-dependent) with no Docker-free code lint path | No executable commands found across agent docs/workflows"
+        },
+        {
+          "id": "tooling:doc-referential-integrity",
+          "name": "All file paths referenced in AGENTS.md & .agent/** exist on disk",
+          "passed": false,
+          "details": "Missing/broken path references: No concrete repo paths referenced in agent docs"
+        },
+        {
+          "id": "tooling:design-guide-preserved",
+          "name": "Pre-existing .agent/rules/design-guide.md preserved with always_on",
+          "passed": true,
+          "details": "design-guide.md intact (trigger: always_on)."
+        },
+        {
+          "id": "tooling:coverage-powershell-and-search",
+          "name": "Actionable PowerShell 5.1 & scoped search guardrails (PS-01, PS-02)",
+          "passed": false,
+          "details": "Missing: specifies Windows PowerShell 5.1; shows `;` + `$LASTEXITCODE` instead of `&&`; documents PowerShell search cmdlets; warns against scanning `node_modules`/`.next`"
+        },
+        {
+          "id": "tooling:coverage-lint-cwd-vitest",
+          "name": "Lint CWD, CRLF, backend script CWD & single-file Vitest guardrails (LINT-01, LINT-02, BE-01, BE-02)",
+          "passed": false,
+          "details": "Missing: covers running ESLint inside `frontend/` or `backend/` (not repo root); documents Windows CRLF/LF Prettier convention; documents backend CWD requirement for `dotenv` scripts; documents `npx vitest run <file>` instead of `npm test -- <file>`"
+        },
+        {
+          "id": "tooling:coverage-frontend-contracts",
+          "name": "Frontend Design System, StateBridge, React 19 & Playwright guardrails (FE-01, FE-02)",
+          "passed": false,
+          "details": "Missing: requires updating `StateBridge.tsx` when adding games/scores; warns about React 19 `react-hooks/set-state-in-effect`; documents Playwright `--workers=1` / develop config"
+        },
+        {
+          "id": "tooling:coverage-ci-docker-aws",
+          "name": "CI filters.yaml, ARM64 Docker, AWS CLI & Terragrunt guardrails (CI-01, DOCKER-01, AWS-01)",
+          "passed": false,
+          "details": "Missing: requires syncing `.github/filters.yaml` with Lambda imports; documents `--platform=$BUILDPLATFORM` for ARM64 builds; documents `git config --global --add` for private `letterboxd-scraper-engine`; requires `--no-cli-pager` on AWS CLI commands; documents env-suffixed AWS table names (`-dev`/`-prod`); forbids `terragrunt run-all` in favor of targeted applies"
+        },
+        {
+          "id": "tooling:coverage-public-repo-security",
+          "name": "Public repo secret hygiene & unscrubbed branch guardrails (SEC-01)",
+          "passed": false,
+          "details": "Missing: explicitly warns repository is PUBLIC; forbids hardcoding AWS account IDs; forbids pushing backup/unscrubbed branches; documents `SIGNING_SECRET` fail-closed handshake"
+        }
+      ]
+    },
+    "tier3_live_repo_contracts": {
+      "summary": {
+        "passed": 6,
+        "total": 6,
+        "pct": 100
+      },
+      "checks": [
+        {
+          "id": "contract:design-system-code-sync",
+          "owner": "frontend",
+          "name": "DESIGN_SYSTEM.md font & palette tokens match layout.tsx and globals.css",
+          "passed": true,
+          "details": "All 3 font vars + 5 core HSL palette vars verified in sync."
+        },
+        {
+          "id": "contract:statebridge-game-sync",
+          "owner": "frontend",
+          "name": "StateBridge.tsx initializes every score key in experienceStore.ts",
+          "passed": true,
+          "details": "All 5 game score keys (rating, genre, theme, taste, habits) synced."
+        },
+        {
+          "id": "contract:filters-yaml-esm-graph",
+          "owner": "ci-cd",
+          "name": ".github/filters.yaml paths exist and cover every Lambda ESM runtime import",
+          "passed": true,
+          "details": "All 4 Lambda import graphs match .github/filters.yaml with 0 stale paths."
+        },
+        {
+          "id": "contract:backend-no-dangling-imports",
+          "owner": "backend",
+          "name": "No dangling relative ESM imports in backend/src or backend/scripts",
+          "passed": true,
+          "details": "All backend/src and backend/scripts relative imports resolve."
+        },
+        {
+          "id": "contract:dockerfiles-arm64-private-dep",
+          "owner": "docker",
+          "name": "All Lambda Dockerfiles enforce --platform=$BUILDPLATFORM and git config --add",
+          "passed": true,
+          "details": "Verified 4 Lambda Dockerfiles (list-scraper, start, status, worker)."
+        },
+        {
+          "id": "contract:no-hardcoded-aws-account-ids",
+          "owner": "security",
+          "name": "Zero hardcoded 12-digit AWS account IDs in agent docs and eval harness",
+          "passed": true,
+          "details": "Scanned 5 files; 0 AWS account IDs found."
+        }
+      ]
+    }
+  }
+}

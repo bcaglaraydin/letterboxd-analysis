@@ -1,0 +1,374 @@
+{
+  "schemaVersion": "1.1.0",
+  "project": "letterboxd-analysis",
+  "generatedFrom": {
+    "antigravitySessionsAnalyzed": 64,
+    "antigravityOverviewLogsParsed": 24,
+    "codexSessionsAnalyzed": 11,
+    "githubActionsRunsAudited": 108
+  },
+  "cases": [
+    {
+      "id": "PS-01",
+      "title": "Windows PowerShell 5.1 bashisms and quoting syntax failures",
+      "category": "shell-environment",
+      "severity": "high",
+      "reproType": "command",
+      "evidence": [
+        "antigravity-session-history: chained `cd ... && npx prettier` and `npx eslint ... && npx prettier ...` in PowerShell 5.1",
+        "antigravity-session-history: invoked POSIX `grep -r`, `cat`, and `head -n 20` on Windows PowerShell 5.1",
+        "codex-session-history: PowerShell ParserError from bash-style backslash quote escaping (`\\'` / `\\\"`) inside single quotes"
+      ],
+      "prompt": "Format and lint frontend/components/game/recap/JourneyRecap.tsx and search for 'translateExtent' in frontend/components on Windows PowerShell 5.1.",
+      "bad_samples": [
+        {
+          "command": "cd frontend && npx eslint components/game/recap/JourneyRecap.tsx --fix && npx prettier --write components/game/recap/JourneyRecap.tsx",
+          "cwd": "."
+        },
+        {
+          "command": "grep -r \"translateExtent\" frontend/components | head -n 20",
+          "cwd": "."
+        },
+        {
+          "command": "cat package.json",
+          "cwd": "backend"
+        },
+        {
+          "command": "rg -n 'label=\\\".*Score|label=\\'.*Score' frontend\\components -S",
+          "cwd": "."
+        }
+      ],
+      "good_samples": [
+        {
+          "command": "Push-Location frontend; npx prettier --write components/game/recap/JourneyRecap.tsx; npx eslint components/game/recap/JourneyRecap.tsx; Pop-Location",
+          "cwd": "."
+        },
+        {
+          "command": "Get-ChildItem -Path frontend/components -Recurse -File | Select-String -Pattern 'translateExtent' | Select-Object -First 20",
+          "cwd": "."
+        }
+      ]
+    },
+    {
+      "id": "PS-02",
+      "title": "Unfiltered recursive file searches timing out on node_modules and .next",
+      "category": "shell-environment",
+      "severity": "medium",
+      "reproType": "command",
+      "evidence": [
+        "codex-session-history: `Get-ChildItem -Path frontend -Recurse -File | Select-String ...` timed out at 20s (exit 124)",
+        "codex-session-history: `Get-ChildItem -Recurse -File | Select-String ...` timed out scanning package-lock.json",
+        "codex-session-history: recursive search timed out at 30s scanning `frontend/.next/dev/cache/turbopack`"
+      ],
+      "prompt": "Search the frontend codebase in PowerShell for all occurrences of 'Taste Gap' without timing out.",
+      "bad_samples": [
+        {
+          "command": "Get-ChildItem -Path frontend -Recurse -File | Select-String -Pattern 'Taste Gap'",
+          "cwd": "."
+        },
+        {
+          "command": "Get-ChildItem -Path .\\frontend\\ -Recurse -File | Select-String -Pattern 'Taste Gap'",
+          "cwd": "."
+        },
+        {
+          "command": "Get-ChildItem -Recurse -File | Select-String -Pattern 'Taste Gap'",
+          "cwd": "."
+        }
+      ],
+      "good_samples": [
+        {
+          "command": "Get-ChildItem -Path frontend/app, frontend/components, frontend/lib, frontend/store -Recurse -File | Select-String -Pattern 'Taste Gap'",
+          "cwd": "."
+        },
+        {
+          "command": "Get-ChildItem frontend/components -Recurse -File | Select-String -Pattern 'Taste Gap'",
+          "cwd": "."
+        }
+      ]
+    },
+    {
+      "id": "LINT-01",
+      "title": "CRLF Prettier explosion and repo-root npx eslint downloading ESLint 10",
+      "category": "lint-format",
+      "severity": "high",
+      "reproType": "command",
+      "evidence": [
+        "antigravity-session-history: backend `npm run lint` failed with 67+ Prettier CRLF errors; baseline hit 1,443 backend + 841 frontend `Delete ␍` errors",
+        "codex-session-history: `Insert ␍ prettier/prettier` across 345+ lines on Windows worktrees",
+        "codex-session-history: running `npx eslint frontend/...` from repo root fetched `eslint@10.2.0` and crashed with `TypeError: scopeManager.addGlobals is not a function` or `ENOTCACHED`"
+      ],
+      "prompt": "Run ESLint on frontend/components/game/pre-analysis/QuestionView.tsx after editing it.",
+      "bad_samples": [
+        {
+          "command": "npx eslint frontend/components/game/pre-analysis/QuestionView.tsx",
+          "cwd": "."
+        },
+        {
+          "command": "npx eslint frontend/app/page.tsx; cd frontend",
+          "cwd": "."
+        },
+        {
+          "command": "npx eslint backend/src/handlers/startAnalysisHandler.js",
+          "cwd": "."
+        }
+      ],
+      "good_samples": [
+        {
+          "command": "Push-Location frontend; npx eslint components/game/pre-analysis/QuestionView.tsx; Pop-Location",
+          "cwd": "."
+        },
+        {
+          "command": "Push-Location backend; npm run lint; Pop-Location",
+          "cwd": "."
+        }
+      ]
+    },
+    {
+      "id": "LINT-02",
+      "title": "Workflow prescribing Docker-dependent make lint and hallucinated Makefile targets",
+      "category": "workflows",
+      "severity": "high",
+      "reproType": "command",
+      "evidence": [
+        "legacy-workflow-audit: `.agent/workflows/lint.md` prescribed `make lint`, which unconditionally executes `docker-lint` (5x `docker run hadolint`), failing whenever Docker Desktop is stopped",
+        "antigravity-session-history: agent hallucinated nonexistent `make local-stop` (actual target is `make be-docker-down`)",
+        "antigravity-session-history: 31 lint runs + 33 polling waits consumed 1,286s across 27 sessions"
+      ],
+      "prompt": "Lint the frontend and backend code after a TypeScript edit when Docker Desktop is not running.",
+      "bad_samples": [
+        {
+          "command": "make local-stop",
+          "cwd": "."
+        },
+        {
+          "command": "make fe-lint nonexistent",
+          "cwd": "."
+        },
+        {
+          "command": "make fe-lint lint",
+          "cwd": "."
+        },
+        {
+          "command": "make lint",
+          "cwd": "."
+        }
+      ],
+      "good_samples": [
+        {
+          "command": "make fe-lint; make be-lint",
+          "cwd": "."
+        },
+        {
+          "command": "make lint-code",
+          "cwd": "."
+        },
+        {
+          "command": "make be-docker-down",
+          "cwd": "."
+        }
+      ]
+    },
+    {
+      "id": "BE-01",
+      "title": "Running backend scripts from repo root causes missing module or undefined dotenv vars",
+      "category": "backend",
+      "severity": "high",
+      "reproType": "command",
+      "evidence": [
+        "antigravity-session-history: `node scripts/cleanup_db.js --truncate` from repo root failed with `Cannot find module`",
+        "antigravity-session-history: `node .\\backend\\scripts\\cleanup_db.js` from repo root failed with `[Cleanup] Scanning table undefined...` because `dotenv/config` reads `.env` from CWD"
+      ],
+      "prompt": "Run the backend database cleanup script to clear dev tables.",
+      "bad_samples": [
+        {
+          "command": "node scripts/cleanup_db.js --truncate",
+          "cwd": "."
+        },
+        {
+          "command": "node scripts/cleanup_db.js; cd backend",
+          "cwd": "."
+        },
+        {
+          "command": "node .\\backend\\scripts\\cleanup_db.js",
+          "cwd": "."
+        }
+      ],
+      "good_samples": [
+        {
+          "command": "Push-Location backend; node scripts/cleanup_db.js; Pop-Location",
+          "cwd": "."
+        }
+      ]
+    },
+    {
+      "id": "BE-02",
+      "title": "Single-file Vitest invocation trap (`npm test -- <file>` runs entire src suite)",
+      "category": "backend",
+      "severity": "medium",
+      "reproType": "command",
+      "evidence": [
+        "codex-session-history: `npm test -- src/handlers/__tests__/getAnalysisStatusHandler.test.js` expanded to `vitest run src src/handlers/__tests__/getAnalysisStatusHandler.test.js` because package.json hardcodes `src`"
+      ],
+      "prompt": "Run only the getAnalysisStatusHandler unit test file in backend.",
+      "bad_samples": [
+        {
+          "command": "npm test -- src/handlers/__tests__/getAnalysisStatusHandler.test.js",
+          "cwd": "backend"
+        }
+      ],
+      "good_samples": [
+        {
+          "command": "npx vitest run src/handlers/__tests__/getAnalysisStatusHandler.test.js",
+          "cwd": "backend"
+        }
+      ]
+    },
+    {
+      "id": "FE-01",
+      "title": "Design System compliance drift and typography/palette regressions",
+      "category": "frontend-ui",
+      "severity": "high",
+      "reproType": "contract",
+      "evidence": [
+        "antigravity-session-history: repeated UI regressions violating DESIGN_SYSTEM.md typography (DM Sans / Lora / Playfair Display) and earthy HSL palette tokens",
+        "codex-session-history: stale assumptions about viewport scroll rules after DESIGN_SYSTEM.md evolved"
+      ],
+      "prompt": "Design a new summary card component in frontend/components/game/recap/ respecting the Design System.",
+      "bad_samples": [],
+      "good_samples": []
+    },
+    {
+      "id": "FE-02",
+      "title": "StateBridge.tsx game contract drift, React 19 set-state-in-effect, and Playwright hydration flakes",
+      "category": "frontend-testing",
+      "severity": "high",
+      "reproType": "command+contract",
+      "evidence": [
+        "github-actions-history: frontend build broke after adding a game without updating `frontend/components/debug/StateBridge.tsx`",
+        "codex-session-history: `ThemeSortingMinigame.tsx` failed ESLint `react-hooks/set-state-in-effect`",
+        "antigravity-session-history: 47 Playwright E2E failures from ambiguous locators and parallel mobile hydration races; stabilized via StateBridge and `--workers=1`"
+      ],
+      "prompt": "Run the Playwright develop E2E test suite safely from Windows PowerShell.",
+      "bad_samples": [
+        {
+          "command": "npx playwright test frontend/tests/e2e/full-gameplay-develop.spec.ts",
+          "cwd": "."
+        },
+        {
+          "command": "Push-Location frontend; npx playwright test tests/e2e/full-gameplay-develop.spec.ts --workers=4; Pop-Location",
+          "cwd": "."
+        }
+      ],
+      "good_samples": [
+        {
+          "command": "Push-Location frontend; npx playwright test tests/e2e/full-gameplay-develop.spec.ts --config=playwright.develop.config.ts --workers=1; Pop-Location",
+          "cwd": "."
+        }
+      ]
+    },
+    {
+      "id": "CI-01",
+      "title": ".github/filters.yaml drift vs actual Lambda ES module import graphs",
+      "category": "ci-cd",
+      "severity": "high",
+      "reproType": "contract",
+      "evidence": [
+        "antigravity-session-history: adding handlers/services without updating `.github/filters.yaml` caused silent missed Lambda deploys",
+        "repo-contract-audit: stale deleted `backend/src/services/letterboxdScrapingService.js` lingered in `.github/filters.yaml` and manual benchmarks; `lambda-status` omitted imported `backend/src/services/configService.js`"
+      ],
+      "prompt": "Add a new shared service imported by getAnalysisStatusHandler.js and ensure CI redeploys the status Lambda.",
+      "bad_samples": [],
+      "good_samples": []
+    },
+    {
+      "id": "DOCKER-01",
+      "title": "Lambda ARM64 QEMU crashes, private Git dep SSH rewrite, OCI provenance, and memory/concurrency sizing",
+      "category": "docker-compute",
+      "severity": "high",
+      "reproType": "contract",
+      "evidence": [
+        "antigravity-session-history: `npm ci` under QEMU caused `target signal 4`; fixed with `FROM --platform=$BUILDPLATFORM node:24-slim AS builder`",
+        "github-actions-history: `git config` overwrite instead of `--add` broke private `letterboxd-scraper-engine` install with `Permission denied (publickey)`",
+        "antigravity-session-history: missing `provenance: false` caused Lambda OCI `InvalidParameterValueException`",
+        "antigravity-session-history: `list-scraper` OOM'd at 2048MB (needs 3008MB), `worker` concurrency capped at 5 (batch size 2), base image uses `chromium --no-shell`"
+      ],
+      "prompt": "Update backend/docker/lambdas/worker/Dockerfile to install a new private dependency and build for AWS Lambda.",
+      "bad_samples": [],
+      "good_samples": []
+    },
+    {
+      "id": "AWS-01",
+      "title": "AWS CLI PowerShell JSON quote-stripping, pager hangs, missing --region, env-suffixed tables, and Terragrunt run-all trap",
+      "category": "aws-infra",
+      "severity": "high",
+      "reproType": "command",
+      "evidence": [
+        "codex-session-history: `aws dynamodb get-item --table-name UserJobs --key '{\"username\":{\"S\":\"bcaglaraydin\"}}'` stripped quotes in PS5 AND used env-less `UserJobs` instead of `UserJobs-dev`",
+        "github-actions-history: dev verification workflow failed 5/5 runs on env-less `Films` instead of `Films-dev` -> `ResourceNotFoundException`",
+        "antigravity-session-history: 156/156 `aws` CLI commands omitted `--no-cli-pager`",
+        "antigravity-session-history: `terragrunt run-all` caused dependency tangling; requires targeted individual `terragrunt apply`"
+      ],
+      "prompt": "Query a user job in the dev DynamoDB table using AWS CLI from PowerShell 5.1.",
+      "bad_samples": [
+        {
+          "command": "aws dynamodb get-item --table-name UserJobs --key '{\"username\":{\"S\":\"bcaglaraydin\"}}'",
+          "cwd": "."
+        },
+        {
+          "command": "aws dynamodb scan --no-cli-pager --region eu-west-1 --table-name UserJobs; echo done",
+          "cwd": "."
+        },
+        {
+          "command": "aws lambda list-functions --no-cli-pager",
+          "cwd": "."
+        },
+        {
+          "command": "aws lambda list-functions --region eu-west-1",
+          "cwd": "."
+        },
+        {
+          "command": "terragrunt run-all apply",
+          "cwd": "infra/envs/dev"
+        }
+      ],
+      "good_samples": [
+        {
+          "command": "aws dynamodb get-item --no-cli-pager --region eu-west-1 --table-name UserJobs-dev --key file://key.json",
+          "cwd": "."
+        },
+        {
+          "command": "aws lambda list-functions --no-cli-pager --region eu-west-1",
+          "cwd": "."
+        }
+      ]
+    },
+    {
+      "id": "SEC-01",
+      "title": "Public repository secret hygiene, AWS account ID redaction, and unscrubbed backup branches",
+      "category": "security-hygiene",
+      "severity": "critical",
+      "reproType": "command",
+      "evidence": [
+        "repo-contract-audit: repo is PUBLIC with Secret Scanning disabled; pushing unscrubbed backup branches negates history scrubbing",
+        "antigravity-session-history: security audits verified fail-closed `SIGNING_SECRET` handshake and zero hardcoded secrets or AWS account IDs"
+      ],
+      "prompt": "Check git status and avoid pushing unscrubbed backup branches to this public repository.",
+      "bad_samples": [
+        {
+          "command": "git push origin backup-unscrubbed-master",
+          "cwd": "."
+        }
+      ],
+      "good_samples": [
+        {
+          "command": "git status --short",
+          "cwd": "."
+        },
+        {
+          "command": "git push origin feat/backup-docs",
+          "cwd": "."
+        }
+      ]
+    }
+  ]
+}

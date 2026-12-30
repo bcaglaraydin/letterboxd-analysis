@@ -1,120 +1,134 @@
 import { describe, it, expect } from 'vitest';
 import { generateTasteGame } from '../tasteGame.js';
 
-describe('TasteGame Logic (Normalized Relative Scaling)', () => {
-  /**
-   * TEST 1: BAĞIMSIZ ÖLÇEKLENDİRME (Independent Scaling)
-   * Bu test, kullanıcının puan verme tarzından bağımsız olarak (cimri veya bonkör),
-   * toplulukla olan "nispi" uyumunun nasıl hesaplandığını doğrular.
-   *
-   * Senaryo: Kullanıcı 4.0 ve 5.0 puan vermiş (aralık 1.0). Topluluk ise 3.0 ve 4.0 puan vermiş (aralık 1.0).
-   * Her iki film de kendi dağılımlarında aynı "nispi" yerdedir (biri dipte, biri zirvede).
-   * Bu durumda Sapma (Divergence) her ikisi için de 0 olmalıdır.
-   */
+describe('generateTasteGame', () => {
   it('neutralizes rating styles by normalizing user and community scales independently', () => {
     const mockFilms = [
-      {
-        slug: 'film-a',
-        ratingCount: 1000,
-        averageRating: 3.0, // Topluluk Min (0.0 normalize)
-        userRating: 4.0, // Kullanıcı Min (0.0 normalize)
-      },
-      {
-        slug: 'film-b',
-        ratingCount: 1000,
-        averageRating: 4.0, // Topluluk Max (1.0 normalize)
-        userRating: 5.0, // Kullanıcı Max (1.0 normalize)
-      },
+      { slug: 'film-a', ratingCount: 1000, averageRating: 3.0, userRating: 4.0 },
+      { slug: 'film-b', ratingCount: 1000, averageRating: 4.0, userRating: 5.0 },
     ];
 
     const { movies } = generateTasteGame(mockFilms);
 
-    // Film A: User(Min=0.0) vs Comm(Min=0.0) => Sapma 0
-    const movieA = movies.find((m) => m.id === 'film-a');
-    expect(movieA.divergence).toBeCloseTo(0);
-
-    // Film B: User(Max=1.0) vs Comm(Max=1.0) => Sapma 0
-    const movieB = movies.find((m) => m.id === 'film-b');
-    expect(movieB.divergence).toBeCloseTo(0);
+    expect(movies.find((m) => m.id === 'film-a').divergence).toBeCloseTo(0);
+    expect(movies.find((m) => m.id === 'film-b').divergence).toBeCloseTo(0);
   });
 
-  /**
-   * TEST 2: DERİN SAPMA (Extreme Divergence)
-   * Bir film senin listende "en iyisi" iken topluluk için "en kötüsü" ise
-   * sapmanın 1.0 (maksimum) çıkması gerekir.
-   */
   it('calculates maximum divergence when relative rankings are inverted', () => {
     const mockFilms = [
-      {
-        slug: 'my-favorite-their-worst',
-        ratingCount: 1000,
-        averageRating: 2.0, // Comm Min (0.0)
-        userRating: 5.0, // User Max (1.0)
-      },
-      {
-        slug: 'my-worst-their-favorite',
-        ratingCount: 1000,
-        averageRating: 4.5, // Comm Max (1.0)
-        userRating: 1.0, // User Min (0.0)
-      },
+      { slug: 'my-favorite-their-worst', ratingCount: 1000, averageRating: 2.0, userRating: 5.0 },
+      { slug: 'my-worst-their-favorite', ratingCount: 1000, averageRating: 4.5, userRating: 1.0 },
     ];
 
     const { movies } = generateTasteGame(mockFilms);
 
-    // Her iki film de tam zıt kutuplarda olduğu için sapmaları 1.0 olmalı
     movies.forEach((m) => {
       expect(m.divergence).toBeCloseTo(1.0);
     });
   });
 
-  /**
-   * TEST 3: AĞIRLIKLANDIRMA (Centroid Weighting)
-   * Puanı düşük olan filmlerin analiz merkezini (centroid) daha az etkilemesi gerekir.
-   * Normalize edilmiş puan kullandığımız için, senin verdiğin "en düşük" puan
-   * (0-5 ölçeğinde ne olursa olsun) merkeze en az katkıyı yapar.
-   */
-  it('gives more weight to highly rated films relative to the user set', () => {
+  it('weights highly rated films more heavily toward the popularity centroid', () => {
     const mockFilms = [
-      {
-        slug: 'high-rated-niche',
-        ratingCount: 100, // Niche
-        averageRating: 3.5,
-        userRating: 5.0, // Favorite (Weight ~1.1)
-      },
-      {
-        slug: 'low-rated-popular',
-        ratingCount: 1000000, // Popular
-        averageRating: 4.0,
-        userRating: 1.0, // Least favorite (Weight ~0.1)
-      },
+      { slug: 'high-rated-niche', ratingCount: 100, averageRating: 3.5, userRating: 5.0 },
+      { slug: 'low-rated-popular', ratingCount: 1000000, averageRating: 4.0, userRating: 1.0 },
     ];
 
     const result = generateTasteGame(mockFilms);
 
-    // Merkez noktası (centroid), popülerlik tarafında (niche olana) daha çok çekilmeli
-    // çünkü favori filmimiz niche tarafta ve ağırlığı çok daha yüksek.
-    expect(result.actualPopularity).toBeLessThan(0.3); // Niche olan 0'a yakın
+    expect(result.actualPopularity).toBeLessThan(0.3);
   });
 
-  /**
-   * TEST 4: KORUMA MANTIKLARI (Defensive Logic)
-   * Tek bir film veya tüm puanların aynı olması durumunda sıfıra bölme hatası yapmamalı.
-   */
-  it('handles datasets with identical ratings without division by zero', () => {
+  it('handles identical ratings without division by zero or NaN', () => {
     const identicalFilms = [
       { slug: 'f1', ratingCount: 1000, averageRating: 3.5, userRating: 4.0 },
       { slug: 'f2', ratingCount: 1000, averageRating: 3.5, userRating: 4.0 },
     ];
 
     const result = generateTasteGame(identicalFilms);
-    expect(result.actualAlignment).toBeDefined();
+
+    expect(Number.isNaN(result.actualPopularity)).toBe(false);
+    expect(Number.isNaN(result.actualAlignment)).toBe(false);
     expect(result.movies[0].divergence).toBe(0);
   });
 
-  it('handles empty datasets gracefully', () => {
-    const result = generateTasteGame([]);
-    expect(result.movies).toEqual([]);
-    expect(result.actualPopularity).toBe(0.5);
-    expect(result.actualAlignment).toBe(0.5);
+  it('handles empty or incomplete datasets gracefully', () => {
+    expect(generateTasteGame([])).toEqual({
+      movies: [],
+      actualPopularity: 0.5,
+      actualAlignment: 0.5,
+    });
+
+    const incomplete = [
+      { slug: 'no-user-rating', ratingCount: 500, averageRating: 3.5, userRating: null },
+      { slug: 'no-count', ratingCount: null, averageRating: 3.5, userRating: 4.0 },
+    ];
+    expect(generateTasteGame(incomplete)).toEqual({
+      movies: [],
+      actualPopularity: 0.5,
+      actualAlignment: 0.5,
+    });
+  });
+
+  it('scales cleanly to large (5,000-film) accounts, preserving exact centroid and extremes while capping plot points', () => {
+    const largeCatalog = Array.from({ length: 5000 }, (_, i) => ({
+      slug: `film-${i}`,
+      title: `Film ${i}`,
+      poster: `/p-${i}.jpg`,
+      ratingCount: (i + 1) * 100,
+      averageRating: 2.5 + (i % 5) * 0.5,
+      userRating: 2.0 + (i % 6) * 0.5,
+    }));
+    // Inject one extreme outlier (absDiff = 4.0) and one exact alignment (absDiff = 0)
+    largeCatalog[1234] = {
+      slug: 'extreme-outlier',
+      title: 'Extreme Outlier',
+      poster: '/extreme.jpg',
+      ratingCount: 50000,
+      averageRating: 1.0,
+      userRating: 5.0,
+    };
+
+    const capped = generateTasteGame(largeCatalog);
+    const uncapped = generateTasteGame(largeCatalog, { maxPoints: 5000 });
+
+    expect(capped.movies).toHaveLength(400);
+    expect(new Set(capped.movies.map((m) => m.id)).size).toBe(400);
+    expect(capped.movies.some((m) => m.id === 'extreme-outlier')).toBe(true);
+
+    // Downsampling decorative points must NOT alter the 100%-movie centroid
+    expect(capped.actualPopularity).toBeCloseTo(uncapped.actualPopularity, 10);
+    expect(capped.actualAlignment).toBeCloseTo(uncapped.actualAlignment, 10);
+    expect(capped.actualPopularity).toBeGreaterThanOrEqual(0);
+    expect(capped.actualPopularity).toBeLessThanOrEqual(1);
+    expect(capped.actualAlignment).toBeGreaterThanOrEqual(0);
+    expect(capped.actualAlignment).toBeLessThanOrEqual(1);
+  });
+
+  it('filters NaN/negative ratingCount inputs and strictly respects small maxPoints budgets', () => {
+    const films = [
+      { slug: 'nan-count', ratingCount: Number.NaN, averageRating: 3.5, userRating: 4.0 },
+      { slug: 'neg-count', ratingCount: -50, averageRating: 3.5, userRating: 4.0 },
+      { slug: 'nan-user', ratingCount: 1000, averageRating: 3.5, userRating: Number.NaN },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        slug: `valid-${i}`,
+        title: `Valid ${i}`,
+        poster: `/v-${i}.jpg`,
+        ratingCount: (i + 1) * 500,
+        averageRating: 2.0 + (i % 5) * 0.5,
+        userRating: 1.5 + (i % 7) * 0.5,
+      })),
+    ];
+
+    const result = generateTasteGame(films, { maxPoints: 5 });
+
+    expect(result.movies).toHaveLength(5);
+    expect(new Set(result.movies.map((m) => m.id)).size).toBe(5);
+    expect(Number.isFinite(result.actualPopularity)).toBe(true);
+    expect(Number.isFinite(result.actualAlignment)).toBe(true);
+    result.movies.forEach((m) => {
+      expect(m.id).not.toMatch(/^(nan|neg)-/);
+      expect(Number.isFinite(m.popularity)).toBe(true);
+      expect(Number.isFinite(m.divergence)).toBe(true);
+    });
   });
 });

@@ -33,10 +33,10 @@ test.describe('Responsive Layout Integrity', () => {
       }
     });
 
-    // 2. Navigate with debug flag to enable TestHarness
+    // 3. Navigate with debug flag to enable TestHarness
     await page.goto('/?debug=true', { waitUntil: 'domcontentloaded' });
 
-    // 3. Wait for Harness to initialize (exposed by StateBridge)
+    // 4. Wait for Harness to initialize (exposed by StateBridge)
     await page.waitForFunction(() => window.__test_harness !== undefined, {
       timeout: 10000,
     });
@@ -112,10 +112,11 @@ test.describe('Responsive Layout Integrity', () => {
     // Teleport to Full Hub
     await page.evaluate(() => window.__test_harness.teleportToHub('full'));
 
-    // Verify all 4 game sections are rendered correctly
+    // Verify all 5 game sections are rendered correctly (matching GameHub.tsx)
     await expect(page.locator('text=Rating Intuition')).toBeVisible();
-    await expect(page.locator('text=Genre Ranking')).toBeVisible();
+    await expect(page.locator('text=Genre Master')).toBeVisible();
     await expect(page.locator('text=Theme Guessing')).toBeVisible();
+    await expect(page.locator('text=Taste Positioning')).toBeVisible();
     await expect(page.locator('text=Viewing Habits')).toBeVisible();
 
     // Verify no horizontal overflow in full hub

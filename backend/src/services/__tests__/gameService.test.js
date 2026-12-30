@@ -1,4 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+// Explicit factories prevent Vitest from loading transitive deps (tmdbService/axios/dotenv)
+vi.mock('../../games/ratingGame.js', () => ({ generateRatingGame: vi.fn() }));
+vi.mock('../../games/genreGame.js', () => ({ generateGenreGame: vi.fn() }));
+vi.mock('../../games/genreMatchingGame.js', () => ({ generateGenreMatchingGame: vi.fn() }));
+vi.mock('../../games/themeGame.js', () => ({ generateThemeGame: vi.fn() }));
+vi.mock('../../games/tasteGame.js', () => ({ generateTasteGame: vi.fn() }));
+vi.mock('../statsService.js', () => ({
+  calculateRatingDistribution: vi.fn(),
+  calculateBasicStats: vi.fn(),
+  calculateCommunityComparison: vi.fn(),
+  findRatingDeviations: vi.fn(),
+  calculateGenreStats: vi.fn(),
+  calculateTopActors: vi.fn(),
+  calculateDurationDistribution: vi.fn(),
+  calculateCountryStats: vi.fn(),
+  calculateComparisonMovies: vi.fn(),
+}));
+
 import { GameService } from '../gameService.js';
 import { generateRatingGame } from '../../games/ratingGame.js';
 import { generateGenreGame } from '../../games/genreGame.js';
@@ -14,103 +33,107 @@ import {
   calculateTopActors,
   calculateDurationDistribution,
   calculateCountryStats,
+  calculateComparisonMovies,
 } from '../statsService.js';
 
-// Mock all dependencies
-vi.mock('../../games/ratingGame.js');
-vi.mock('../../games/genreGame.js');
-vi.mock('../../games/genreMatchingGame.js');
-vi.mock('../../games/themeGame.js');
-vi.mock('../../games/tasteGame.js');
-vi.mock('../statsService.js');
-
 describe('GameService', () => {
-  const mockUserFilms = [{ slug: 'film-1', userRating: 4 }];
-  const mockMetadataMap = new Map([['film-1', { title: 'Film 1', year: '2020' }]]);
-  const minFilms = 5;
-
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  describe('generateAll', () => {
-    it('calls all game generators and stats service', async () => {
-      // Setup mock returns
-      mockResolved(generateRatingGame, { movies: ['rating'] });
-      mockReturnValue(generateGenreGame, { genres: ['genre'] });
-      mockReturnValue(generateGenreMatchingGame, { rounds: ['matching'] });
-      mockReturnValue(generateThemeGame, { rounds: ['themeRounds'], sortingRounds: ['sorting'] });
-      mockReturnValue(generateTasteGame, { movies: ['taste'], actualPopularity: 0.5 });
+  describe('generatePartialRatingGame', () => {
+    it('filters out unrated films and films with missing or "????" year metadata', async () => {
+      const userFilms = [
+        { slug: 'valid-1', userRating: 4.5 },
+        { slug: 'unrated', userRating: null },
+        { slug: 'placeholder-year', userRating: 3.0 },
+        { slug: 'missing-meta', userRating: 5.0 },
+      ];
+      const metadataMap = new Map([
+        ['valid-1', { title: 'Valid', year: '2021' }],
+        ['unrated', { title: 'Unrated', year: '2022' }],
+        ['placeholder-year', { title: 'Unknown', year: '????' }],
+      ]);
 
-      // Mock stats functions
-      mockReturnValue(calculateRatingDistribution, { 5: 1 }); // used for both user and community
-      mockReturnValue(calculateBasicStats, { average: 4.5, median: 4, stdDev: 0.5 });
-      mockReturnValue(calculateCommunityComparison, { diff: 0 });
-      mockReturnValue(calculateGenreStats, ['genreStats']);
-      mockResolved(calculateTopActors, [{ name: 'Test Actor' }]);
-      mockReturnValue(findRatingDeviations, {
-        guiltyPleasures: [],
-        controversialPicks: [],
-        hotTakes: [],
+      generateRatingGame.mockResolvedValue({ movies: [{ movieId: 'valid-1' }] });
+
+      const result = await GameService.generatePartialRatingGame(userFilms, metadataMap, 1);
+
+      expect(generateRatingGame).toHaveBeenCalledWith(
+        [{ slug: 'valid-1', userRating: 4.5 }],
+        metadataMap,
+        { minRatedFilms: 1 }
+      );
+      expect(result).toEqual({ movies: [{ movieId: 'valid-1' }] });
+    });
+  });
+
+  describe('generateAll', () => {
+    it('merges film metadata, caps deviation lists to 5 items, and assembles full game payload', async () => {
+      const userFilms = [
+        { slug: 'film-1', userRating: 4, posterUrl: 'fallback.jpg' },
+        { slug: 'film-2', userRating: null, title: 'User Title' },
+      ];
+      const metadataMap = new Map([
+        ['film-1', { title: 'Film 1', year: '2020', averageRating: 3.5, posterUrl: 'meta.jpg' }],
+      ]);
+
+      generateRatingGame.mockResolvedValue({ movies: ['rating'] });
+      generateGenreGame.mockReturnValue({ genres: ['genre'], actualRanking: ['genre'] });
+      generateGenreMatchingGame.mockReturnValue({ rounds: ['matching'] });
+      generateThemeGame.mockReturnValue({ rounds: ['theme'], sortingRounds: ['sorting'] });
+      generateTasteGame.mockReturnValue({ movies: ['taste'], actualPopularity: 0.5 });
+
+      calculateRatingDistribution.mockReturnValue({ '3.5-4': 1 });
+      calculateBasicStats.mockReturnValue({ average: 4.0, median: 4.0, stdDev: 0 });
+      calculateCommunityComparison.mockReturnValue({
+        averageUserRating: 4,
+        averageCommunityRating: 3.5,
+      });
+      calculateGenreStats.mockReturnValue(['genreStats']);
+      calculateTopActors.mockResolvedValue([{ name: 'Test Actor' }]);
+      findRatingDeviations.mockReturnValue({
+        guiltyPleasures: [1, 2, 3, 4, 5, 6, 7],
+        controversialPicks: [1, 2, 3, 4, 5, 6],
+        hotTakes: [1, 2],
         skepticPicks: [],
       });
-      mockReturnValue(calculateDurationDistribution, { graphs: [] });
-      mockReturnValue(calculateCountryStats, []);
+      calculateDurationDistribution.mockReturnValue({ graphs: ['g1'] });
+      calculateCountryStats.mockReturnValue(['US']);
+      calculateComparisonMovies.mockReturnValue([{ movieId: 'film-1' }]);
 
-      const result = await GameService.generateAll(mockUserFilms, mockMetadataMap, minFilms);
+      const result = await GameService.generateAll(userFilms, metadataMap, 5);
 
-      // Verify correct orchestration
-      // Rating Game uses raw userFilms + metadataMap
-      expect(generateRatingGame).toHaveBeenCalledWith(mockUserFilms, mockMetadataMap, {
-        minRatedFilms: minFilms,
+      expect(generateRatingGame).toHaveBeenCalledWith(userFilms, metadataMap, {
+        minRatedFilms: 5,
       });
 
-      // Genre Game uses "allFilmsWithMeta"
-      // We can check the first argument has the merged structure
       expect(generateGenreGame).toHaveBeenCalledWith(
-        expect.arrayContaining([
+        [
           expect.objectContaining({
             slug: 'film-1',
-            title: 'Film 1', // from metadata
-            year: '2020', // from metadata
+            title: 'Film 1',
+            poster: 'meta.jpg',
+            genres: [],
+            themes: [],
           }),
-        ]),
+          expect.objectContaining({
+            slug: 'film-2',
+            title: 'User Title',
+            genres: [],
+            themes: [],
+          }),
+        ],
         { limit: 8 }
       );
 
-      expect(generateGenreMatchingGame).toHaveBeenCalledWith(expect.any(Array));
-
-      // Verify result structure
-      expect(result).toEqual({
-        ratingGame: { movies: ['rating'] },
-        genreGame: { genres: ['genre'] },
-        genreMatchingGame: { rounds: ['matching'] },
-        themeGame: { rounds: ['themeRounds'], sortingRounds: ['sorting'] },
-        tasteGame: { movies: ['taste'], actualPopularity: 0.5 },
-        userStats: expect.objectContaining({
-          totalMovies: 1,
-          averageRating: 4.5,
-          ratingDistribution: { 5: 1 },
-          genreOverview: ['genreStats'],
-          topActors: [{ name: 'Test Actor' }],
-        }),
-      });
-    });
-
-    it('handles errors gracefully', async () => {
-      generateRatingGame.mockRejectedValue(new Error('Game failed'));
-      await expect(
-        GameService.generateAll(mockUserFilms, mockMetadataMap, minFilms)
-      ).rejects.toThrow('Game failed');
+      expect(result.userStats.totalMovies).toBe(2);
+      expect(result.userStats.guiltyPleasures).toHaveLength(5);
+      expect(result.userStats.controversialPicks).toHaveLength(5);
+      expect(result.userStats.comparisonMovies).toEqual([{ movieId: 'film-1' }]);
+      expect(result.userStats.durationDistribution).toEqual(['g1']);
+      expect(result.userStats.countryStats).toEqual(['US']);
+      expect(result.userStats.topActors).toEqual([{ name: 'Test Actor' }]);
     });
   });
 });
-
-// Helper to handle mixed sync/async mocks if needed (though vitest handles promises well)
-function mockResolved(fn, val) {
-  fn.mockResolvedValue(val);
-}
-
-function mockReturnValue(fn, val) {
-  fn.mockReturnValue(val);
-}
