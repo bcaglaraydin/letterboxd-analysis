@@ -39,8 +39,6 @@ jobs:
     permissions:
       id-token: write
       contents: read
-    env:
-      TG_PROVIDER_CACHE_DIR: ${{ runner.temp }}/terragrunt-provider-cache
     outputs:
       terragrunt_output: ${{ steps.output.outputs.value }}
     steps:
@@ -77,6 +75,7 @@ jobs:
       - name: Terragrunt Apply
         uses: gruntwork-io/terragrunt-action@v3
         env:
+          TG_PROVIDER_CACHE_DIR: ${{ runner.temp }}/terragrunt-provider-cache
           API_READ_ACCESS_TOKEN: ${{ secrets.API_READ_ACCESS_TOKEN }}
           SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
           ADMIN_IPS: ${{ secrets.ADMIN_IPS }}
