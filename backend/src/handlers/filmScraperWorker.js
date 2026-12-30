@@ -1,9 +1,12 @@
 import { scrapeFilmDetails } from 'letterboxd-scraper-engine';
-import { putItem, getItem } from '../services/dynamoDbService.js';
+import { putItem, getItem, batchGet, FILM_STATUS_PROJECTION } from '../services/dynamoDbService.js';
 import { Logger } from '../utils/logger.js';
 
-const FILMS_TABLE = process.env.FILMS_TABLE;
 const TTL_HOURS = 24;
+
+function isAlreadyResolved(item) {
+  return Boolean(item && (item.status === 'failed' || (item.year && item.year !== '????')));
+}
 
 export const handler = async (event, context) => {
   Logger.init(event, context);
@@ -48,16 +51,39 @@ export const handler = async (event, context) => {
 
 /**
  * Scrapes a batch of films sequentially in the same Lambda/Browser session.
+ * Uses a single projected BatchGet to check existing films instead of N GetItem round trips.
  */
 async function handleBatchFilmScrape(slugs) {
   if (!slugs || slugs.length === 0) return;
 
-  Logger.info(`Starting Batch Scrape for ${slugs.length} films...`);
+  const filmsTable = process.env.FILMS_TABLE;
+  const uniqueSlugs = [...new Set(slugs)];
+  let slugsToScrape = uniqueSlugs;
+
+  if (filmsTable) {
+    const existingItems = await batchGet(
+      filmsTable,
+      uniqueSlugs.map((slug) => ({ slug })),
+      FILM_STATUS_PROJECTION
+    );
+    const resolvedSlugs = new Set(existingItems.filter(isAlreadyResolved).map((item) => item.slug));
+    slugsToScrape = uniqueSlugs.filter((slug) => !resolvedSlugs.has(slug));
+    if (resolvedSlugs.size > 0) {
+      Logger.debug(`Skipping ${resolvedSlugs.size}/${uniqueSlugs.length} already-cached films`);
+    }
+  }
+
+  if (slugsToScrape.length === 0) {
+    Logger.info(`Batch already cached (${uniqueSlugs.length} films skipped).`);
+    return;
+  }
+
+  Logger.info(`Starting Batch Scrape for ${slugsToScrape.length}/${uniqueSlugs.length} films...`);
   let hasError = false;
 
-  for (const slug of slugs) {
+  for (const slug of slugsToScrape) {
     try {
-      await handleFilmScrape(slug);
+      await handleFilmScrape(slug, { skipCacheCheck: true });
     } catch (err) {
       Logger.error(`Failed to scrape ${slug} in batch`, err, { slug });
       hasError = true;
@@ -70,26 +96,27 @@ async function handleBatchFilmScrape(slugs) {
     );
   }
 
-  Logger.info(`Batch Scrape Complete.`);
+  Logger.info(`Batch Scrape Complete (${slugsToScrape.length} scraped).`);
 }
 
 /**
  * Scrapes details for a single film and stores it in FILMS table.
  */
-async function handleFilmScrape(slug) {
+async function handleFilmScrape(slug, options = {}) {
+  const filmsTable = process.env.FILMS_TABLE;
   const url = `https://letterboxd.com/film/${slug}/`;
 
   // 1. Check if film already exists with valid metadata or is permanently failed
-  if (FILMS_TABLE) {
-    const existing = await getItem(FILMS_TABLE, { slug });
-    if (existing && (existing.status === 'failed' || (existing.year && existing.year !== '????'))) {
-      Logger.info(`Film already exists (Skipping): ${slug}`, { slug });
+  if (filmsTable && !options.skipCacheCheck) {
+    const existing = await getItem(filmsTable, { slug }, FILM_STATUS_PROJECTION);
+    if (isAlreadyResolved(existing)) {
+      Logger.debug(`Film already exists (Skipping): ${slug}`, { slug });
       return;
     }
   }
 
   // 2. Scrape film details
-  Logger.info(`Scraping details for: ${slug}`, { slug });
+  Logger.debug(`Scraping details for: ${slug}`, { slug });
   let filmDetails;
   try {
     filmDetails = await scrapeFilmDetails(slug, url);
@@ -97,9 +124,9 @@ async function handleFilmScrape(slug) {
     const status = err.response?.status;
     if (status === 404 || status === 403) {
       Logger.warn(`Permanent failure (${status}) for ${slug}. Caching as failed.`, { slug });
-      if (FILMS_TABLE) {
+      if (filmsTable) {
         const ttl = Math.floor(Date.now() / 1000) + TTL_HOURS * 60 * 60;
-        await putItem(FILMS_TABLE, { slug, status: 'failed', ttl });
+        await putItem(filmsTable, { slug, status: 'failed', ttl });
       }
       return; // Do not throw, so the batch continues and this film is counted as processed
     }
@@ -108,8 +135,8 @@ async function handleFilmScrape(slug) {
 
   // 3. Store in DynamoDB with TTL
   const ttl = Math.floor(Date.now() / 1000) + TTL_HOURS * 60 * 60;
-  if (FILMS_TABLE) {
-    await putItem(FILMS_TABLE, { ...filmDetails, ttl });
-    Logger.info(`Stored film: ${slug}`, { slug });
+  if (filmsTable) {
+    await putItem(filmsTable, { ...filmDetails, ttl });
+    Logger.debug(`Stored film: ${slug}`, { slug });
   }
 }

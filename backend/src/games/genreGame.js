@@ -11,91 +11,75 @@ export const generateGenreGame = (films, options = {}) => {
   const limit = options.limit || 8;
 
   // 1. Calculate Stats: Count and Total Rating per Genre
-  const genreStats = {};
+  const genreStats = new Map();
 
-  films.forEach((f) => {
-    if (f.genres && Array.isArray(f.genres)) {
-      f.genres.forEach((g) => {
-        if (!genreStats[g]) {
-          genreStats[g] = { count: 0, totalRating: 0, ratedCount: 0 };
-        }
+  for (let i = 0; i < films.length; i++) {
+    const f = films[i];
+    const genres = f.genres;
+    if (!genres || !Array.isArray(genres)) continue;
 
-        // Count: How many movies of this genre the user has logged
-        genreStats[g].count += 1;
+    const hasRating = typeof f.userRating === 'number';
+    const rating = f.userRating;
 
-        // Rating: Only if user rated it
-        if (typeof f.userRating === 'number') {
-          genreStats[g].totalRating += f.userRating;
-          genreStats[g].ratedCount += 1;
-        }
-      });
+    for (let g = 0; g < genres.length; g++) {
+      const name = genres[g];
+      let stats = genreStats.get(name);
+      if (!stats) {
+        stats = { count: 0, totalRating: 0, ratedCount: 0 };
+        genreStats.set(name, stats);
+      }
+
+      stats.count += 1;
+      if (hasRating) {
+        stats.totalRating += rating;
+        stats.ratedCount += 1;
+      }
     }
-  });
+  }
 
-  // Convert to array of objects
-  let allGenres = Object.entries(genreStats).map(([name, stats]) => {
-    const average = stats.ratedCount > 0 ? stats.totalRating / stats.ratedCount : 0;
-    return { name, average, count: stats.count, ratedCount: stats.ratedCount };
-  });
-
-  // Filter out any potential garbage if needed, but for now we keep all.
-  // Sort by count descending to "separate items by popularity"
-  allGenres.sort((a, b) => b.count - a.count);
-
-  if (allGenres.length === 0) {
+  if (genreStats.size === 0) {
     return { genres: [], actualRanking: [] };
   }
 
-  // 2. Separate into Popular and Less Popular (divide by 2)
-  // We split the list into two halves.
+  // Convert to array of objects
+  const allGenres = [];
+  for (const [name, stats] of genreStats) {
+    const average = stats.ratedCount > 0 ? stats.totalRating / stats.ratedCount : 0;
+    allGenres.push({ name, average, count: stats.count, ratedCount: stats.ratedCount });
+  }
+
+  // Sort by count descending to separate items by popularity
+  allGenres.sort((a, b) => b.count - a.count);
+
+  // 2. Select Popular half (top 50% by count)
   const midPoint = Math.ceil(allGenres.length / 2);
   const popularGroup = allGenres.slice(0, midPoint);
-  const nicheGroup = allGenres.slice(midPoint);
 
-  // 3. Select Genres from each group
-  // We want to select an even distribution from best ranked to worst ranked.
-  // First, sort each group by Average Rating Descending.
-  const sortByRating = (a, b) => {
+  // 3. Sort Popular group by Average Rating Descending (count tie-breaker)
+  popularGroup.sort((a, b) => {
     if (b.average !== a.average) return b.average - a.average;
-    return b.count - a.count; // Tie-breaker
-  };
+    return b.count - a.count;
+  });
 
-  popularGroup.sort(sortByRating);
-  nicheGroup.sort(sortByRating);
-
-  // Helper to pick evenly distributed items
-  /**
-   * Selects N items evenly distributed from a sorted array.
-   * @param {Array} items - Sorted array of items.
-   * @param {number} n - Number of items to select.
-   * @returns {Array} - Selected items.
-   */
+  // Pick N items evenly distributed from best ranked to worst ranked
   const selectEvenly = (items, n) => {
     if (n <= 0) return [];
-    if (n >= items.length) return [...items];
-    if (n === 1) return [items[0]]; // Best only
+    if (n >= items.length) return items;
+    if (n === 1) return [items[0]];
 
-    const selected = [];
-    // distribute indices from 0 to items.length - 1
+    const selected = new Array(n);
+    const lastIdx = items.length - 1;
+    const denom = n - 1;
     for (let i = 0; i < n; i++) {
-      // index calculation:
-      // i=0 -> 0
-      // i=n-1 -> length-1
-      const index = Math.floor((i * (items.length - 1)) / (n - 1));
-      selected.push(items[index]);
+      selected[i] = items[Math.floor((i * lastIdx) / denom)];
     }
     return selected;
   };
 
-  const selectedPopular = selectEvenly(popularGroup, limit);
+  // popularGroup is already sorted by average rating descending, so evenly selected items remain descending
+  const rankedGenres = selectEvenly(popularGroup, limit);
 
-  // Combine selected genres
-  let finalSelection = [...selectedPopular];
-
-  // 4. Determine Actual Ranking for the Game (Global Sort by Rating)
-  const rankedGenres = [...finalSelection].sort((a, b) => b.average - a.average);
-
-  // 5. Format Response
+  // 4. Format Response
   const formattedGenres = rankedGenres.map((g) => ({
     id: g.name,
     name: g.name,
@@ -103,10 +87,8 @@ export const generateGenreGame = (films, options = {}) => {
   }));
   const actualRanking = rankedGenres.map((g) => g.name);
 
-  const genreGameData = {
+  return {
     genres: shuffle([...formattedGenres]),
-    actualRanking: actualRanking,
+    actualRanking,
   };
-
-  return genreGameData;
 };

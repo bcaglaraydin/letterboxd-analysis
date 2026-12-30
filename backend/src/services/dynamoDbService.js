@@ -13,6 +13,21 @@ import { Logger } from '../utils/logger.js';
 export const client = new DynamoDBClient();
 export const docClient = DynamoDBDocumentClient.from(client);
 
+/** Minimal projection for existence/readiness checks (excludes ~96% of item wire bytes). */
+export const FILM_STATUS_PROJECTION = {
+  projectionExpression: 'slug, #yr, #st',
+  expressionAttributeNames: { '#yr': 'year', '#st': 'status' },
+};
+
+/** Full game/stats projection (excludes unused plot, backdropUrl, studios, url, scrapedAt, watchedCount, ttl). */
+export const FILM_FULL_PROJECTION = {
+  projectionExpression:
+    'slug, title, #yr, director, posterUrl, averageRating, ratingCount, runtime, genres, themes, countries, #cst, #st',
+  expressionAttributeNames: { '#yr': 'year', '#cst': 'cast', '#st': 'status' },
+};
+
+const DEFAULT_BATCH_GET_CONCURRENCY = 4;
+
 export async function putItem(tableName, item, options = {}) {
   const commandInput = {
     TableName: tableName,
@@ -49,11 +64,18 @@ export async function updateItem(
   return docClient.send(command);
 }
 
-export async function getItem(tableName, key) {
-  const command = new GetCommand({
+export async function getItem(tableName, key, options = {}) {
+  const commandInput = {
     TableName: tableName,
     Key: key,
-  });
+  };
+  if (options.projectionExpression) {
+    commandInput.ProjectionExpression = options.projectionExpression;
+  }
+  if (options.expressionAttributeNames) {
+    commandInput.ExpressionAttributeNames = options.expressionAttributeNames;
+  }
+  const command = new GetCommand(commandInput);
   const response = await docClient.send(command);
   return response.Item;
 }
@@ -117,7 +139,7 @@ export async function batchWrite(tableName, items) {
   }
 }
 
-export async function batchGet(tableName, keys) {
+export async function batchGet(tableName, keys, options = {}) {
   if (!keys || keys.length === 0) return [];
 
   const batchSize = 100;
@@ -126,63 +148,93 @@ export async function batchGet(tableName, keys) {
     chunks.push(keys.slice(i, i + batchSize));
   }
 
-  const results = [];
+  const { projectionExpression, expressionAttributeNames } = options;
+  const concurrency = Math.max(
+    1,
+    Math.min(options.concurrency || DEFAULT_BATCH_GET_CONCURRENCY, chunks.length)
+  );
 
-  // Process sequentially to avoid throttling/provisioned throughput exceptions
-  for (const batchKeys of chunks) {
+  const MAX_ATTEMPTS = 5;
+
+  const fetchChunk = async (batchKeys) => {
     let attempt = 0;
-    let items = [];
+    const items = [];
     let currentKeys = batchKeys;
 
-    while (currentKeys.length > 0 && attempt < 5) {
-      // Increased retries to 5
+    while (currentKeys.length > 0 && attempt < MAX_ATTEMPTS) {
+      const tableRequest = { Keys: currentKeys };
+      if (projectionExpression) {
+        tableRequest.ProjectionExpression = projectionExpression;
+      }
+      if (expressionAttributeNames) {
+        tableRequest.ExpressionAttributeNames = expressionAttributeNames;
+      }
+
       const command = new BatchGetCommand({
         RequestItems: {
-          [tableName]: { Keys: currentKeys },
+          [tableName]: tableRequest,
         },
       });
 
       try {
-        Logger.info(`[BatchGet] Requesting ${currentKeys.length} keys from ${tableName}`);
+        Logger.debug(`[BatchGet] Requesting ${currentKeys.length} keys from ${tableName}`);
         const response = await docClient.send(command);
         if (response.Responses && response.Responses[tableName]) {
-          const found = response.Responses[tableName].length;
-          Logger.info(`[BatchGet] Got ${found} items from ${tableName}`);
-          items = items.concat(response.Responses[tableName]);
-        } else {
-          Logger.warn(`[BatchGet] Response empty for ${tableName}`);
+          const found = response.Responses[tableName];
+          Logger.debug(`[BatchGet] Got ${found.length} items from ${tableName}`);
+          items.push(...found);
         }
 
-        if (response.UnprocessedKeys && response.UnprocessedKeys[tableName]) {
-          const unprocessed = response.UnprocessedKeys[tableName];
-          Logger.warn(
-            `BatchGet: ${unprocessed.Keys.length} keys unprocessed. Retrying (attempt ${attempt + 1})...`
-          );
+        const unprocessed = response.UnprocessedKeys?.[tableName];
+        if (unprocessed?.Keys?.length > 0) {
           currentKeys = unprocessed.Keys;
           attempt++;
-          // Exponential backoff: 500ms, 1000ms, 2000ms, 4000ms, 8000ms
-          await new Promise((resolve) => setTimeout(resolve, 500 * Math.pow(2, attempt)));
+          if (attempt < MAX_ATTEMPTS) {
+            Logger.warn(
+              `BatchGet: ${unprocessed.Keys.length} keys unprocessed. Retrying (attempt ${attempt})...`
+            );
+            const backoffMs = Math.round(
+              250 * Math.pow(2, attempt - 1) * (0.75 + Math.random() * 0.5)
+            );
+            await new Promise((resolve) => setTimeout(resolve, backoffMs));
+          }
         } else {
           currentKeys = [];
         }
       } catch (error) {
         Logger.error(`Error batch getting from ${tableName}`, error);
-        // If it's a throughput error, wait and retry. Else throw?
-        // For simplicity, we define general retry logic above, but catching error here might break the loop.
-        // Let's assume transient errors can be retried if we had logic, but here we just log and throw to be safe or maybe continue?
-        // Better to throw so we know something is wrong.
         throw error;
       }
     }
 
     if (currentKeys.length > 0) {
-      Logger.error(
-        `Failed to get batch from ${tableName} after 5 attempts. Missing ${currentKeys.length} items.`
+      const err = new Error(
+        `Failed to get batch from ${tableName} after ${MAX_ATTEMPTS} attempts. Missing ${currentKeys.length} unprocessed items.`
       );
+      Logger.error(err.message, err);
+      throw err;
     }
 
-    results.push(items);
-  }
+    return items;
+  };
+
+  const results = new Array(chunks.length);
+  let nextIndex = 0;
+  let aborted = false;
+
+  const worker = async () => {
+    while (!aborted && nextIndex < chunks.length) {
+      const idx = nextIndex++;
+      try {
+        results[idx] = await fetchChunk(chunks[idx]);
+      } catch (error) {
+        aborted = true;
+        throw error;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
   return results.flat();
 }

@@ -19,10 +19,10 @@ const HEADERS = {
 };
 
 /**
- * Fetches a URL with exponential backoff retry logic.
+ * Fetches a URL with linear backoff retry logic.
  * @param {string} url - The URL to fetch.
  * @param {object} options - Axios options (headers, etc.).
- * @param {number} retries - Number of retries (default 3).
+ * @param {number} retries - Number of attempts (default 1).
  * @returns {Promise<string>} - The response data (HTML).
  */
 
@@ -65,7 +65,7 @@ export async function fetchWithRetry(url, options = {}, retries = 1) {
       // Don't retry on definitive client errors (403, 404)
       if (status === 403 || status === 404) throw err;
       if (i === retries - 1) throw err;
-      await new Promise((res) => setTimeout(res, 1000 * (i + 1))); // Exponential backoff
+      await new Promise((res) => setTimeout(res, 1000 * (i + 1))); // Linear backoff
     }
   }
 }

@@ -2,11 +2,12 @@
 import pino from 'pino';
 
 const isDev = process.env.NODE_ENV !== 'production';
+const isTest = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
 const isLambda = !!process.env.AWS_LAMBDA_FUNCTION_NAME;
 
 // Base logger
 const pinoLogger = pino({
-  level: process.env.LOG_LEVEL || 'info',
+  level: process.env.LOG_LEVEL || (isTest ? 'silent' : 'info'),
   base: { environment: process.env.ENVIRONMENT || (isDev ? 'development' : 'production') },
   formatters: {
     level: (label) => {
@@ -14,7 +15,8 @@ const pinoLogger = pino({
     },
   },
   ...(isDev &&
-    !isLambda && {
+    !isLambda &&
+    !isTest && {
       transport: {
         target: 'pino-pretty',
         options: {
@@ -50,6 +52,10 @@ export class Logger {
 
   static getCorrelationId() {
     return this.currentCorrelationId;
+  }
+
+  static debug(message, data = {}) {
+    this.currentLogger.debug(data, message);
   }
 
   static info(message, data = {}) {

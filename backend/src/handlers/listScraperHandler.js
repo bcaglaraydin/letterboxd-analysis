@@ -1,7 +1,7 @@
 import { scrapeUserFilmsList } from 'letterboxd-scraper-engine';
 import { sendMessageBatch } from '../services/sqsQueueService.js';
 import { updateUserJob } from '../services/userJobService.js';
-import { batchGet } from '../services/dynamoDbService.js';
+import { batchGet, FILM_STATUS_PROJECTION } from '../services/dynamoDbService.js';
 import { fetchFavoriteSlugs, fetchSoulmates } from '../services/tasteMatchService.js';
 import { Logger } from '../utils/logger.js';
 
@@ -18,19 +18,6 @@ export const handler = async (event, context) => {
       try {
         const body = JSON.parse(record.body);
         const { action, username } = body;
-
-        if (action === 'test_browser') {
-          Logger.info('Running browser test...');
-          try {
-            const { fetchHtmlWithBrowser } = await import('../utils/browser.js');
-            const html = await fetchHtmlWithBrowser('https://example.com');
-            Logger.info(`Browser Test Success. HTML Length: ${html.length}`);
-          } catch (e) {
-            Logger.error('Browser Test Failed', e);
-            throw e;
-          }
-          return;
-        }
 
         if (action !== 'scrape_user_list' || !username) {
           Logger.warn('Invalid message', { body });
@@ -77,36 +64,39 @@ export const handler = async (event, context) => {
         }
 
         // 3. Dispatch Missing Films to Film Queue
-        const uniqueSlugs = [...new Set(userFilms.map((f) => f.slug))].map((slug) => ({ slug }));
+        const uniqueSlugStrings = [...new Set(userFilms.map((f) => f.slug))];
+        const uniqueSlugs = uniqueSlugStrings.map((slug) => ({ slug }));
 
-        // Filter out films we already have valid metadata for
+        // Filter out films we already have valid metadata or permanent failure cached for
         let dbItems = [];
         if (FILMS_TABLE) {
           try {
-            dbItems = await batchGet(FILMS_TABLE, uniqueSlugs);
+            dbItems = await batchGet(FILMS_TABLE, uniqueSlugs, FILM_STATUS_PROJECTION);
           } catch (err) {
             Logger.error('DynamoDB BatchGet failed', err, { username });
           }
         }
 
-        const validSlugs = new Set(
-          dbItems.filter((i) => i.year && i.year !== '????').map((i) => i.slug)
+        const resolvedSlugs = new Set(
+          dbItems
+            .filter((i) => i.status === 'failed' || (i.year && i.year !== '????'))
+            .map((i) => i.slug)
         );
-        const missingFilms = userFilms.filter((f) => !validSlugs.has(f.slug));
+        const missingSlugs = uniqueSlugStrings.filter((slug) => !resolvedSlugs.has(slug));
 
-        if (process.env.SQS_QUEUE_URL && missingFilms.length > 0) {
-          Logger.info(`Dispatching ${missingFilms.length} missing films to worker queue...`, {
+        if (process.env.SQS_QUEUE_URL && missingSlugs.length > 0) {
+          Logger.info(`Dispatching ${missingSlugs.length} missing films to worker queue...`, {
             username,
           });
           const BATCH_SIZE = 10;
           const messages = [];
-          for (let i = 0; i < missingFilms.length; i += BATCH_SIZE) {
-            const chunk = missingFilms.slice(i, i + BATCH_SIZE).map((f) => f.slug);
+          for (let i = 0; i < missingSlugs.length; i += BATCH_SIZE) {
+            const chunk = missingSlugs.slice(i, i + BATCH_SIZE);
             messages.push({ action: 'scrape_batch', slugs: chunk });
           }
           await sendMessageBatch(process.env.SQS_QUEUE_URL, messages);
         } else {
-          Logger.info(`All ${userFilms.length} films already cached in DB.`, { username });
+          Logger.info(`All ${uniqueSlugStrings.length} films already cached in DB.`, { username });
         }
 
         // 4. Update Job with Film Data, Favorite Slugs, and Taste Matches

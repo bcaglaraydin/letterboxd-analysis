@@ -12,42 +12,62 @@ const DURATION_BUCKETS = [
 ];
 
 export async function calculateTopActors(films) {
-  const actorCounts = {};
+  const actorCounts = new Map();
 
   // If the user has rated films, prefer rated films; otherwise count all watched films
-  const hasRatedFilms = films.some((f) => f.userRating != null);
-
-  films.forEach((film) => {
-    if (hasRatedFilms && film.userRating == null) return;
-
-    if (film.cast && Array.isArray(film.cast)) {
-      film.cast.forEach((actor) => {
-        if (!actorCounts[actor]) {
-          actorCounts[actor] = {
-            name: actor,
-            count: 0,
-            movies: [],
-          };
-        }
-        actorCounts[actor].count++;
-        // Keep a reference to up to 5 movies they're in
-        if (actorCounts[actor].movies.length < 5) {
-          actorCounts[actor].movies.push({
-            title: film.title,
-            posterUrl: film.posterUrl || film.poster || '',
-          });
-        }
-      });
+  let hasRatedFilms = false;
+  for (let i = 0; i < films.length; i++) {
+    if (films[i].userRating != null) {
+      hasRatedFilms = true;
+      break;
     }
-  });
+  }
 
-  // Sort by count descending and take top 12 (top 8 + up to 4 decoys for habit games)
-  const sortedActors = Object.values(actorCounts)
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 12);
+  for (let i = 0; i < films.length; i++) {
+    const film = films[i];
+    if (hasRatedFilms && film.userRating == null) continue;
+
+    const cast = film.cast;
+    if (!cast || !Array.isArray(cast)) continue;
+
+    const posterUrl = film.posterUrl || film.poster || '';
+    for (let c = 0; c < cast.length; c++) {
+      const actor = cast[c];
+      let entry = actorCounts.get(actor);
+      if (!entry) {
+        entry = {
+          name: actor,
+          count: 1,
+          movies: [{ title: film.title, posterUrl }],
+        };
+        actorCounts.set(actor, entry);
+      } else {
+        entry.count++;
+        if (entry.movies.length < 5) {
+          entry.movies.push({ title: film.title, posterUrl });
+        }
+      }
+    }
+  }
+
+  // Bounded top-12 selection (O(A) instead of sorting all unique actors O(A log A))
+  // Preserves insertion order on ties just like V8 stable sort.
+  const TOP_N = 12;
+  const topActors = [];
+  for (const entry of actorCounts.values()) {
+    const len = topActors.length;
+    if (len < TOP_N || entry.count > topActors[len - 1].count) {
+      let pos = len < TOP_N ? len : TOP_N - 1;
+      while (pos > 0 && entry.count > topActors[pos - 1].count) {
+        topActors[pos] = topActors[pos - 1];
+        pos--;
+      }
+      topActors[pos] = entry;
+    }
+  }
 
   // Fetch TMDB photos for top actors
-  const topCastPromises = sortedActors.map(async (actor) => {
+  const topCastPromises = topActors.map(async (actor) => {
     const photoUrl = await getActorPhotoUrl(actor.name);
     return { ...actor, photoUrl };
   });
@@ -74,7 +94,8 @@ export function calculateRatingDistribution(ratings) {
     '4.5-5': 0,
   };
 
-  ratings.forEach((r) => {
+  for (let i = 0; i < ratings.length; i++) {
+    const r = ratings[i];
     if (r <= 0.5) distribution['0-0.5']++;
     else if (r <= 1.0) distribution['0.5-1']++;
     else if (r <= 1.5) distribution['1-1.5']++;
@@ -85,7 +106,7 @@ export function calculateRatingDistribution(ratings) {
     else if (r <= 4.0) distribution['3.5-4']++;
     else if (r <= 4.5) distribution['4-4.5']++;
     else distribution['4.5-5']++;
-  });
+  }
 
   return distribution;
 }
@@ -96,21 +117,31 @@ export function calculateRatingDistribution(ratings) {
  * @returns {Object} - { average, median, stdDev }
  */
 export function calculateBasicStats(ratings) {
-  if (!ratings.length) return { average: 0, median: 0, stdDev: 0 };
+  const n = ratings.length;
+  if (n === 0) return { average: 0, median: 0, stdDev: 0 };
 
-  // Average
-  const sum = ratings.reduce((a, b) => a + b, 0);
-  const average = sum / ratings.length;
+  // Copy into Float64Array for native numeric sort (no JS comparator callbacks) while computing sum
+  const sorted = new Float64Array(n);
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const r = ratings[i];
+    sorted[i] = r;
+    sum += r;
+  }
 
-  // Median
-  const sorted = [...ratings].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  const median = sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const average = sum / n;
 
-  // StdDev
-  const squareDiffs = ratings.map((value) => Math.pow(value - average, 2));
-  const avgSquareDiff = squareDiffs.reduce((a, b) => a + b, 0) / ratings.length;
-  const stdDev = Math.sqrt(avgSquareDiff);
+  sorted.sort();
+  const mid = n >> 1;
+  const median = (n & 1) !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+
+  // Single-pass variance without intermediate squareDiffs array
+  let sqDiffSum = 0;
+  for (let i = 0; i < n; i++) {
+    const d = sorted[i] - average;
+    sqDiffSum += d * d;
+  }
+  const stdDev = Math.sqrt(sqDiffSum / n);
 
   return {
     average: parseFloat(average.toFixed(2)),
@@ -125,75 +156,130 @@ export function calculateBasicStats(ratings) {
  * @returns {Object} - { averageUserRating, averageCommunityRating }
  */
 export function calculateCommunityComparison(films) {
-  // Filter films that have both ratings
-  const validFilms = films.filter(
-    (f) => f.userRating != null && f.averageRating != null && f.averageRating > 0
-  );
+  let userSum = 0;
+  let commSum = 0;
+  let count = 0;
 
-  if (!validFilms.length) return { averageUserRating: 0, averageCommunityRating: 0 };
+  for (let i = 0; i < films.length; i++) {
+    const f = films[i];
+    if (f.userRating != null && f.averageRating != null && f.averageRating > 0) {
+      userSum += f.userRating;
+      commSum += f.averageRating;
+      count++;
+    }
+  }
 
-  const userSum = validFilms.reduce((sum, f) => sum + f.userRating, 0);
-  const commSum = validFilms.reduce((sum, f) => sum + f.averageRating, 0);
+  if (count === 0) return { averageUserRating: 0, averageCommunityRating: 0 };
 
   return {
-    averageUserRating: parseFloat((userSum / validFilms.length).toFixed(2)),
-    averageCommunityRating: parseFloat((commSum / validFilms.length).toFixed(2)),
+    averageUserRating: parseFloat((userSum / count).toFixed(2)),
+    averageCommunityRating: parseFloat((commSum / count).toFixed(2)),
   };
 }
 
 /**
  * Finds rating deviations: Guilty Pleasures, Controversial Picks, Hot Takes, and Skeptic Picks.
- * @param {Array} movies - Array of movie objects with userRating and communityRating.
+ * Accepts movies with either `communityRating` or `averageRating` to avoid whole-array object cloning.
+ * When `limit` is provided, maintains bounded top-K lists per category instead of sorting all matches.
+ * @param {Array} movies - Array of movie objects with userRating and communityRating/averageRating.
+ * @param {number} [limit] - Optional max items per category (e.g. 5).
  * @returns {Object} - { guiltyPleasures, controversialPicks, hotTakes, skepticPicks }
  */
-export function findRatingDeviations(movies) {
-  if (!movies || movies.length === 0)
+export function findRatingDeviations(movies, limit) {
+  if (!movies || movies.length === 0) {
     return { guiltyPleasures: [], controversialPicks: [], hotTakes: [], skepticPicks: [] };
+  }
 
-  // 1. Guilty Pleasures (Loved a bad/mid movie)
-  const guiltyPleasures = movies
-    .filter(
-      (m) =>
-        m.userRating != null &&
-        m.userRating > m.communityRating &&
-        m.communityRating < 3.4 &&
-        m.userRating >= 4
-    )
-    .sort((a, b) => b.userRating - b.communityRating - (a.userRating - a.communityRating));
+  const guiltyPleasures = [];
+  const controversialPicks = [];
+  const hotTakes = [];
+  const skepticPicks = [];
 
-  // 2. Controversial Picks (Loved a good movie WAY more)
-  const controversialPicks = movies
-    .filter(
-      (m) =>
-        m.userRating != null &&
-        m.userRating > m.communityRating &&
-        m.communityRating >= 3.4 &&
-        m.communityRating < 4 &&
-        m.userRating - m.communityRating >= 0.6
-    )
-    .sort((a, b) => b.userRating - b.communityRating - (a.userRating - a.communityRating));
+  if (limit && limit > 0) {
+    const gpDiffs = [];
+    const cpDiffs = [];
+    const htDiffs = [];
+    const spDiffs = [];
 
-  // 3. Hot Takes (Hated a good/great movie)
-  const hotTakes = movies
-    .filter(
-      (m) =>
-        m.userRating != null &&
-        m.communityRating > m.userRating &&
-        m.communityRating >= 3.6 &&
-        m.communityRating - m.userRating >= 0.8
-    )
-    .sort((a, b) => b.communityRating - b.userRating - (a.communityRating - a.userRating));
+    const insertTopK = (list, diffs, item, score) => {
+      const len = list.length;
+      if (len < limit || score > diffs[len - 1]) {
+        let pos = len < limit ? len : limit - 1;
+        while (pos > 0 && score > diffs[pos - 1]) {
+          list[pos] = list[pos - 1];
+          diffs[pos] = diffs[pos - 1];
+          pos--;
+        }
+        list[pos] = item;
+        diffs[pos] = score;
+      }
+    };
 
-  // 4. Skeptic Picks (Hated a bad/mid movie even more)
-  const skepticPicks = movies
-    .filter(
-      (m) =>
-        m.userRating != null &&
-        m.communityRating > m.userRating &&
-        m.communityRating < 3.5 &&
-        m.communityRating - m.userRating >= 0.8
-    )
-    .sort((a, b) => b.communityRating - b.userRating - (a.communityRating - a.userRating));
+    for (let i = 0; i < movies.length; i++) {
+      const m = movies[i];
+      const u = m.userRating;
+      const c = m.communityRating ?? m.averageRating;
+      if (u == null || !c) continue;
+
+      if (u > c) {
+        if (c < 3.4 && u >= 4) {
+          insertTopK(guiltyPleasures, gpDiffs, m, u - c);
+        } else if (c >= 3.4 && c < 4 && u - c >= 0.6) {
+          insertTopK(controversialPicks, cpDiffs, m, u - c);
+        }
+      } else if (c > u) {
+        const diff = c - u;
+        if (diff >= 0.8) {
+          if (c >= 3.6) {
+            insertTopK(hotTakes, htDiffs, m, diff);
+          } else if (c < 3.5) {
+            insertTopK(skepticPicks, spDiffs, m, diff);
+          }
+        }
+      }
+    }
+
+    return { guiltyPleasures, controversialPicks, hotTakes, skepticPicks };
+  }
+
+  for (let i = 0; i < movies.length; i++) {
+    const m = movies[i];
+    const u = m.userRating;
+    const c = m.communityRating ?? m.averageRating;
+    if (u == null || !c) continue;
+
+    if (u > c) {
+      if (c < 3.4 && u >= 4) {
+        guiltyPleasures.push(m);
+      } else if (c >= 3.4 && c < 4 && u - c >= 0.6) {
+        controversialPicks.push(m);
+      }
+    } else if (c > u) {
+      const diff = c - u;
+      if (diff >= 0.8) {
+        if (c >= 3.6) {
+          hotTakes.push(m);
+        } else if (c < 3.5) {
+          skepticPicks.push(m);
+        }
+      }
+    }
+  }
+
+  const sortUserOverComm = (a, b) =>
+    b.userRating -
+    (b.communityRating ?? b.averageRating) -
+    (a.userRating - (a.communityRating ?? a.averageRating));
+
+  const sortCommOverUser = (a, b) =>
+    (b.communityRating ?? b.averageRating) -
+    b.userRating -
+    ((a.communityRating ?? a.averageRating) - a.userRating);
+
+  guiltyPleasures.sort(sortUserOverComm);
+  controversialPicks.sort(sortUserOverComm);
+  hotTakes.sort(sortCommOverUser);
+  skepticPicks.sort(sortCommOverUser);
 
   return {
     guiltyPleasures,
@@ -206,46 +292,99 @@ export function findRatingDeviations(movies) {
 /**
  * Calculates 5 comparison movies representing the user's rating spectrum
  * from their highest rated to lowest rated.
+ * Uses O(N) counting-bucket order for standard half-star ratings (0.5..5.0),
+ * falling back to full sort for non-standard rating scales.
  * @param {Array} movies - Array of movie objects with userRating, title, poster.
- * @returns {Array} - Array of exactly 5 movies.
+ * @returns {Array} - Array of up to 5 movies.
  */
 export function calculateComparisonMovies(movies) {
-  // 1. Filter only movies the user rated
-  const ratedMovies = movies.filter((m) => m.userRating != null);
+  // Fast O(N) bucket path for standard Letterboxd half-star ratings (0.5..5.0 -> 10 buckets)
+  // Bucket index 0 = 5.0 stars, ..., bucket index 9 = 0.5 stars (descending order, preserving stability)
+  const buckets = [[], [], [], [], [], [], [], [], [], []];
+  let ratedCount = 0;
+  let allHalfStar = true;
 
-  // 2. Sort descending by highest user rating first
-  ratedMovies.sort((a, b) => b.userRating - a.userRating);
+  for (let i = 0; i < movies.length; i++) {
+    const m = movies[i];
+    const r = m.userRating;
+    if (r == null) continue;
 
-  // 3. Fallback if fewer than 5 rated movies
-  if (ratedMovies.length <= 5) {
-    return ratedMovies.map((m) => ({
-      movieId: m.slug,
-      title: m.title,
-      poster: m.poster || '',
-      userRating: m.userRating,
-    }));
+    ratedCount++;
+    const doubled = r * 2;
+    if (allHalfStar && r >= 0.5 && r <= 5.0 && doubled === Math.floor(doubled)) {
+      buckets[10 - doubled].push(m);
+    } else {
+      allHalfStar = false;
+    }
   }
 
-  // 4. Select exactly 5 representative indices
-  // We want the absolute best (0), the 25% mark, the median, the 75% mark, and the absolute worst (length-1)
-  const indices = [
-    0, // Favorite
-    Math.floor((ratedMovies.length - 1) * 0.25), // Good
-    Math.floor((ratedMovies.length - 1) * 0.5), // Average
-    Math.floor((ratedMovies.length - 1) * 0.75), // Bad
-    ratedMovies.length - 1, // Lowest
-  ];
-
-  // Map to the required format
-  return indices.map((index) => {
-    const m = ratedMovies[index];
-    return {
-      movieId: m.slug,
-      title: m.title,
-      poster: m.poster || '',
-      userRating: m.userRating,
-    };
+  const formatMovie = (m) => ({
+    movieId: m.slug,
+    title: m.title,
+    poster: m.poster || '',
+    userRating: m.userRating,
   });
+
+  if (ratedCount === 0) return [];
+
+  if (allHalfStar) {
+    if (ratedCount <= 5) {
+      const out = [];
+      for (let b = 0; b < 10; b++) {
+        const bucket = buckets[b];
+        for (let j = 0; j < bucket.length; j++) {
+          out.push(formatMovie(bucket[j]));
+        }
+      }
+      return out;
+    }
+
+    const last = ratedCount - 1;
+    const targetIndices = [
+      0,
+      Math.floor(last * 0.25),
+      Math.floor(last * 0.5),
+      Math.floor(last * 0.75),
+      last,
+    ];
+
+    const out = new Array(5);
+    let offset = 0;
+    let t = 0;
+    for (let b = 0; b < 10 && t < 5; b++) {
+      const bucket = buckets[b];
+      const nextOffset = offset + bucket.length;
+      while (t < 5 && targetIndices[t] < nextOffset) {
+        out[t] = formatMovie(bucket[targetIndices[t] - offset]);
+        t++;
+      }
+      offset = nextOffset;
+    }
+    return out;
+  }
+
+  // Fallback for arbitrary rating scales
+  const ratedMovies = [];
+  for (let i = 0; i < movies.length; i++) {
+    if (movies[i].userRating != null) {
+      ratedMovies.push(movies[i]);
+    }
+  }
+  ratedMovies.sort((a, b) => b.userRating - a.userRating);
+
+  if (ratedMovies.length <= 5) {
+    return ratedMovies.map(formatMovie);
+  }
+
+  const last = ratedMovies.length - 1;
+  const indices = [
+    0,
+    Math.floor(last * 0.25),
+    Math.floor(last * 0.5),
+    Math.floor(last * 0.75),
+    last,
+  ];
+  return indices.map((index) => formatMovie(ratedMovies[index]));
 }
 
 /**
@@ -254,66 +393,79 @@ export function calculateComparisonMovies(movies) {
  * @returns {Array} - Array of genre stats sorted by userWatchCount desc.
  */
 export function calculateGenreStats(films) {
-  const genreMap = {};
+  const genreMap = new Map();
+  const TOP_EXAMPLES = 5;
 
-  films.forEach((film) => {
-    if (!film.genres || !Array.isArray(film.genres)) return;
+  for (let i = 0; i < films.length; i++) {
+    const film = films[i];
+    const genres = film.genres;
+    if (!genres || !Array.isArray(genres)) continue;
 
     // Only count films the user has rated for user stats
     const isRated = film.userRating !== null && film.userRating !== undefined;
+    const rating = film.userRating;
+    const commRating = film.averageRating;
 
-    film.genres.forEach((genreName) => {
-      if (!genreMap[genreName]) {
-        genreMap[genreName] = {
+    for (let g = 0; g < genres.length; g++) {
+      const genreName = genres[g];
+      let entry = genreMap.get(genreName);
+      if (!entry) {
+        entry = {
           name: genreName,
           userRatingSum: 0,
           userRatingCount: 0,
           commRatingSum: 0,
           commRatingCount: 0,
-          films: [],
+          topFilms: [],
         };
+        genreMap.set(genreName, entry);
       }
-
-      const entry = genreMap[genreName];
-
-      // Note: Community stats are calculated exclusively against films the user has rated to ensure an apples-to-apples comparison.
 
       if (isRated) {
-        entry.userRatingSum += film.userRating;
+        entry.userRatingSum += rating;
         entry.userRatingCount += 1;
-        entry.films.push(film);
+
+        // Bounded top-5 insertion (avoids storing and sorting all N rated films per genre)
+        const top = entry.topFilms;
+        const len = top.length;
+        if (len < TOP_EXAMPLES || rating > top[len - 1].userRating) {
+          let pos = len < TOP_EXAMPLES ? len : TOP_EXAMPLES - 1;
+          while (pos > 0 && rating > top[pos - 1].userRating) {
+            top[pos] = top[pos - 1];
+            pos--;
+          }
+          top[pos] = film;
+        }
       }
 
-      if (film.averageRating) {
-        entry.commRatingSum += film.averageRating;
+      if (commRating) {
+        entry.commRatingSum += commRating;
         entry.commRatingCount += 1;
       }
+    }
+  }
+
+  const stats = [];
+  for (const g of genreMap.values()) {
+    if (g.userRatingCount === 0) continue; // Only return genres user has actually rated
+
+    const exampleMovies = g.topFilms.map((f) => ({
+      title: f.title,
+      posterUrl: f.poster || '',
+    }));
+
+    stats.push({
+      id: g.name.toLowerCase().replace(/\s+/g, '-'),
+      name: g.name,
+      userAvgRating: parseFloat((g.userRatingSum / g.userRatingCount).toFixed(2)),
+      communityAvgRating:
+        g.commRatingCount > 0 ? parseFloat((g.commRatingSum / g.commRatingCount).toFixed(2)) : 0,
+      userWatchCount: g.userRatingCount,
+      exampleMovies,
     });
-  });
+  }
 
-  const stats = Object.values(genreMap)
-    .filter((g) => g.userRatingCount > 0) // Only return genres user has actually rated
-    .map((g) => {
-      // Sort films by user rating (desc) to get "best of" examples
-      const topFilms = g.films
-        .sort((a, b) => b.userRating - a.userRating)
-        .slice(0, 5)
-        .map((f) => ({
-          title: f.title,
-          posterUrl: f.poster || '',
-        }));
-
-      return {
-        id: g.name.toLowerCase().replace(/\s+/g, '-'),
-        name: g.name,
-        userAvgRating: parseFloat((g.userRatingSum / g.userRatingCount).toFixed(2)),
-        communityAvgRating:
-          g.commRatingCount > 0 ? parseFloat((g.commRatingSum / g.commRatingCount).toFixed(2)) : 0,
-        userWatchCount: g.userRatingCount,
-        exampleMovies: topFilms,
-      };
-    })
-    .sort((a, b) => b.userWatchCount - a.userWatchCount);
+  stats.sort((a, b) => b.userWatchCount - a.userWatchCount);
 
   // -------------------------------------------------------------------------
   // TAG LOGIC (Comfort Zone, Hidden Gem, True Love)
@@ -332,15 +484,16 @@ export function calculateGenreStats(films) {
     }
 
     // 2. Assign (True Love / Hidden Gem) - Mutually exclusive with Comfort Zone
-    stats.forEach((genre) => {
-      if (genre.tag) return; // Skip if already tagged (e.g. Comfort Zone)
+    for (let i = 0; i < stats.length; i++) {
+      const genre = stats[i];
+      if (genre.tag) continue; // Skip if already tagged (e.g. Comfort Zone)
 
       const percentile = getPercentile(watchCounts, genre.userWatchCount);
 
       // True Love: High Rating (>= 4.0) AND Significant Watch Count (Top 25% i.e. >= 75th percentile)
       if (genre.userAvgRating >= 4.0 && percentile >= 75) {
         genre.tag = { type: 'true_love', label: 'True Love' };
-        return;
+        continue;
       }
 
       // Hidden Gem: High Rating (>= 4.0) AND Low Watch Count (Bottom 10% i.e. <= 10th percentile)
@@ -348,7 +501,7 @@ export function calculateGenreStats(films) {
       if (genre.userAvgRating >= 4.0 && percentile <= 10 && genre.userWatchCount >= 3) {
         genre.tag = { type: 'hidden_gem', label: 'Hidden Gem' };
       }
-    });
+    }
   }
 
   return stats;
@@ -356,33 +509,42 @@ export function calculateGenreStats(films) {
 
 /**
  * Calculates duration distribution and generates tricky decoy graphs.
+ * Single O(N) pass across films instead of 8 filter/reduce passes.
  * @param {Array} films - Array of film objects with { runtime, userRating }.
  * @returns {object} - { realDistribution: DurationBatch[], graphs: DistributionGraph[] }
  */
 export function calculateDurationDistribution(films) {
-  // Calculate real distribution
-  const bucketData = DURATION_BUCKETS.map((bucket) => {
-    const inBucket = films.filter((f) => {
-      if (f.runtime == null) return false;
-      if (bucket.maxDuration === null) return f.runtime >= bucket.minDuration;
-      return f.runtime >= bucket.minDuration && f.runtime <= bucket.maxDuration;
-    });
+  const watchCounts = [0, 0, 0, 0];
+  const ratedCounts = [0, 0, 0, 0];
+  const ratingSums = [0, 0, 0, 0];
 
-    const rated = inBucket.filter((f) => f.userRating != null);
-    const avgRating =
-      rated.length > 0
-        ? parseFloat((rated.reduce((s, f) => s + f.userRating, 0) / rated.length).toFixed(1))
-        : 0;
+  for (let i = 0; i < films.length; i++) {
+    const f = films[i];
+    const rt = f.runtime;
+    if (rt == null || rt < 0) continue;
 
-    return {
-      id: bucket.id,
-      label: bucket.label,
-      avgRating,
-      watchCount: inBucket.length,
-      minDuration: bucket.minDuration,
-      maxDuration: bucket.maxDuration,
-    };
-  });
+    let bIdx;
+    if (rt <= 89) bIdx = 0;
+    else if (rt <= 119) bIdx = 1;
+    else if (rt <= 149) bIdx = 2;
+    else bIdx = 3;
+
+    watchCounts[bIdx]++;
+    if (f.userRating != null) {
+      ratedCounts[bIdx]++;
+      ratingSums[bIdx] += f.userRating;
+    }
+  }
+
+  const bucketData = DURATION_BUCKETS.map((bucket, idx) => ({
+    id: bucket.id,
+    label: bucket.label,
+    avgRating:
+      ratedCounts[idx] > 0 ? parseFloat((ratingSums[idx] / ratedCounts[idx]).toFixed(1)) : 0,
+    watchCount: watchCounts[idx],
+    minDuration: bucket.minDuration,
+    maxDuration: bucket.maxDuration,
+  }));
 
   // Generate 3 tricky decoy distributions based on the real data
   const decoys = generateDecoyDistributions(bucketData);
@@ -488,15 +650,21 @@ function createMirroredDecoy(batches) {
  * @returns {Array} - Array of country stats sorted by watchCount desc.
  */
 export function calculateCountryStats(films) {
-  const countryMap = {};
+  const countryMap = new Map();
 
-  films.forEach((film) => {
-    if (!film.countries || !Array.isArray(film.countries)) return;
+  for (let i = 0; i < films.length; i++) {
+    const film = films[i];
+    const countries = film.countries;
+    if (!countries || !Array.isArray(countries)) continue;
+
     const isRated = film.userRating !== null && film.userRating !== undefined;
+    const posterUrl = film.poster || film.posterUrl || '';
 
-    film.countries.forEach((countryName) => {
-      if (!countryMap[countryName]) {
-        countryMap[countryName] = {
+    for (let c = 0; c < countries.length; c++) {
+      const countryName = countries[c];
+      let entry = countryMap.get(countryName);
+      if (!entry) {
+        entry = {
           name: countryName,
           slug: countryName.toLowerCase().replace(/\s+/g, '-'),
           ratingSum: 0,
@@ -504,34 +672,35 @@ export function calculateCountryStats(films) {
           watchCount: 0,
           films: [],
         };
+        countryMap.set(countryName, entry);
       }
 
-      const entry = countryMap[countryName];
       entry.watchCount++;
-
       if (isRated) {
         entry.ratingSum += film.userRating;
         entry.ratingCount++;
       }
 
-      // Keep up to 5 movies per country (prefer rated ones with posters)
       if (entry.films.length < 5) {
         entry.films.push({
           title: film.title,
-          posterUrl: film.poster || film.posterUrl || '',
+          posterUrl,
         });
       }
-    });
-  });
+    }
+  }
 
-  return Object.values(countryMap)
-    .filter((c) => c.watchCount > 0)
-    .map((c) => ({
+  const results = [];
+  for (const c of countryMap.values()) {
+    if (c.watchCount === 0) continue;
+    results.push({
       name: c.name,
       slug: c.slug,
       watchCount: c.watchCount,
       avgRating: c.ratingCount > 0 ? parseFloat((c.ratingSum / c.ratingCount).toFixed(2)) : 0,
       topMovies: c.films,
-    }))
-    .sort((a, b) => b.watchCount - a.watchCount);
+    });
+  }
+
+  return results.sort((a, b) => b.watchCount - a.watchCount);
 }

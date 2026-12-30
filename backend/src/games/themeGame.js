@@ -18,16 +18,20 @@ export function generateThemeGame(allFilms, options = {}) {
 
   // 1. Filter valid candidates
   // Must have themes, title, year, director, poster
-  const candidates = allFilms.filter((film) => {
-    return (
+  const candidates = [];
+  for (let i = 0; i < allFilms.length; i++) {
+    const film = allFilms[i];
+    if (
       film.themes &&
       film.themes.length > 0 &&
       film.title &&
       film.year &&
       film.director &&
       film.posterUrl
-    );
-  });
+    ) {
+      candidates.push(film);
+    }
+  }
 
   if (candidates.length < limit) {
     Logger.warn(
@@ -37,26 +41,22 @@ export function generateThemeGame(allFilms, options = {}) {
     if (candidates.length === 0) return { rounds: [] };
   }
 
-  // 2. Shuffle and Select
-  // Prioritize films with User Ratings if possible, but mix it up.
-  // We want a mix of "High rated", "Low rated", "Unrated but watched/listed" if available.
-  // For now, simple shuffle of all valid candidates.
-  const shuffled = candidates.sort(() => 0.5 - Math.random());
-  const selected = shuffled.slice(0, limit);
+  // 2. Unbiased O(limit) partial Fisher-Yates selection instead of O(N log N) full sort
+  const pickCount = Math.min(limit, candidates.length);
+  const rounds = new Array(pickCount);
 
-  // 3. Construct Rounds
-  const rounds = selected.map((film) => {
-    // Select up to 10 themes, prioritizing unique ones if we had a global uniqueness check (skip for now)
-    const gameThemes = film.themes.slice(0, 10);
+  for (let i = 0; i < pickCount; i++) {
+    const j = i + Math.floor(Math.random() * (candidates.length - i));
+    const film = candidates[j];
+    candidates[j] = candidates[i];
+    candidates[i] = film;
 
-    // Take top 3 genres for hints
-    const gameGenres = (film.genres || []).slice(0, 3);
-
-    return {
+    // 3. Construct Round
+    rounds[i] = {
       id: film.slug,
-      themes: gameThemes,
+      themes: film.themes.slice(0, 10),
       userRating: film.userRating, // null if not rated
-      genres: gameGenres,
+      genres: (film.genres || []).slice(0, 3),
       correctMovie: {
         title: film.title,
         year: film.year,
@@ -64,75 +64,76 @@ export function generateThemeGame(allFilms, options = {}) {
         posterUrl: film.posterUrl,
       },
     };
-  });
+  }
 
   // 4. Generate Sorting Rounds based on statistical averages
-  const themeStats = {}; // { [themeName]: { totalRating: 0, count: 0, movies: [] } }
+  // Maintain a bounded top-3 movie list per theme (O(1) memory/work per film instead of storing & sorting all films)
+  const themeStats = new Map();
 
-  allFilms.forEach((film) => {
-    // We only care about themes attached to rated files
-    if (film.userRating && film.themes && film.themes.length > 0 && film.posterUrl && film.title) {
-      // Use standardized userRating assuming max 10. (If it's already /10 or /100)
-      // Note: userRating is generally out of 10 or 100 depending on metric parse.
-      // Let's assume it's up to 10 or 100 consistently.
-
-      const rating = film.userRating;
-
-      film.themes.forEach((theme) => {
-        if (!themeStats[theme]) {
-          themeStats[theme] = { totalRating: 0, count: 0, movies: [] };
-        }
-        themeStats[theme].totalRating += rating;
-        themeStats[theme].count += 1;
-        themeStats[theme].movies.push({
-          title: film.title,
-          posterUrl: film.posterUrl,
-          userRating: rating,
-        });
-      });
+  for (let i = 0; i < allFilms.length; i++) {
+    const film = allFilms[i];
+    const rating = film.userRating;
+    if (!rating || !film.themes || film.themes.length === 0 || !film.posterUrl || !film.title) {
+      continue;
     }
-  });
 
-  let validThemes = Object.keys(themeStats)
-    .map((theme) => {
-      const stats = themeStats[theme];
-      const avg = stats.totalRating / stats.count;
-      // Sort movies descending by rating for the "Top Movies" strip
-      const topMovies = stats.movies
-        .sort((a, b) => b.userRating - a.userRating)
-        .slice(0, 3)
-        .map((m) => ({ title: m.title, posterUrl: m.posterUrl }));
+    const themes = film.themes;
+    for (let t = 0; t < themes.length; t++) {
+      const theme = themes[t];
+      let stats = themeStats.get(theme);
+      if (!stats) {
+        themeStats.set(theme, {
+          totalRating: rating,
+          count: 1,
+          topMovies: [{ title: film.title, posterUrl: film.posterUrl, userRating: rating }],
+        });
+        continue;
+      }
 
-      return {
+      stats.totalRating += rating;
+      stats.count += 1;
+
+      const top = stats.topMovies;
+      const len = top.length;
+      if (len < 3 || rating > top[len - 1].userRating) {
+        const entry = { title: film.title, posterUrl: film.posterUrl, userRating: rating };
+        let pos = len < 3 ? len : 2;
+        while (pos > 0 && rating > top[pos - 1].userRating) {
+          top[pos] = top[pos - 1];
+          pos--;
+        }
+        top[pos] = entry;
+      }
+    }
+  }
+
+  const validThemes = [];
+  const usedThemes = new Set();
+
+  for (const [theme, stats] of themeStats) {
+    if (stats.count >= 2) {
+      validThemes.push({
         theme,
-        averageRating: Number(avg.toFixed(1)),
+        averageRating: Number((stats.totalRating / stats.count).toFixed(1)),
         count: stats.count,
-        topMovies,
-      };
-    })
-    // Only include themes with enough data points to be somewhat interesting
-    .filter((t) => t.count >= 2);
+        topMovies: stats.topMovies,
+      });
+      usedThemes.add(theme);
+    }
+  }
 
-  const usedThemes = new Set(validThemes.map((t) => t.theme));
-
-  // If we don't have exactly 10 valid themes, fill the rest with generic themes.
+  // If we don't have at least 10 valid themes, fill from single-count themes first
   if (validThemes.length < 10) {
-    const singleCountThemes = Object.keys(themeStats)
-      .filter((t) => themeStats[t].count === 1)
-      .map((theme) => {
-        const m = themeStats[theme].movies[0];
-        return {
+    for (const [theme, stats] of themeStats) {
+      if (stats.count === 1 && !usedThemes.has(theme)) {
+        const m = stats.topMovies[0];
+        validThemes.push({
           theme,
           averageRating: m.userRating,
           count: 1,
-          topMovies: [{ title: m.title, posterUrl: m.posterUrl }],
-        };
-      });
-
-    for (const t of singleCountThemes) {
-      if (!usedThemes.has(t.theme)) {
-        validThemes.push(t);
-        usedThemes.add(t.theme);
+          topMovies: stats.topMovies,
+        });
+        usedThemes.add(theme);
         if (validThemes.length >= 10) break;
       }
     }
@@ -171,6 +172,8 @@ export function generateThemeGame(allFilms, options = {}) {
 
   validThemes.sort((a, b) => b.averageRating - a.averageRating); // highest to lowest
 
+  const stripRating = (movies) => movies.map((m) => ({ title: m.title, posterUrl: m.posterUrl }));
+
   // Top 5 and Bottom 5 (ensuring no overlap if very few themes exist)
   const topCut = Math.min(5, validThemes.length);
   const favorites = validThemes.slice(0, topCut).map((t, i) => ({
@@ -178,26 +181,23 @@ export function generateThemeGame(allFilms, options = {}) {
     theme: t.theme,
     averageRating: t.averageRating,
     type: 'favorite',
-    topMovies: t.topMovies,
+    topMovies: stripRating(t.topMovies),
   }));
 
   // Take from bottom, avoiding overlap with favorites
   const remainingThemes = validThemes.slice(topCut);
   const bottomCut = Math.min(5, remainingThemes.length);
 
-  // Take from bottom, invert to standard order (lowest to highest? Or keep Descending order?)
-  // Let's keep descending order, so the absolute worst is at the very bottom
+  // Keep descending order, so the absolute worst is at the very bottom
   const leastFavorites = remainingThemes.slice(-bottomCut).map((t, i) => ({
     id: `least-${i}`,
     theme: t.theme,
     averageRating: t.averageRating,
     type: 'least_favorite',
-    topMovies: t.topMovies,
+    topMovies: stripRating(t.topMovies),
   }));
 
   const sortingRounds = [...favorites, ...leastFavorites];
 
   return { rounds, sortingRounds };
 }
-
-// Trigger CI deployment

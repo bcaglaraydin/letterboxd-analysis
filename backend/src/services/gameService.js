@@ -45,18 +45,45 @@ export const GameService = {
    * @returns {Promise<object>} - object containing userStats, ratingGame, genreGame, genreMatchingGame.
    */
   async generateAll(userFilms, metadataMap, minFilms) {
-    const allFilmsWithMeta = userFilms.map((f) => {
-      const meta = metadataMap.get(f.slug) || {};
-      return {
+    const filmCount = userFilms.length;
+    const allFilmsWithMeta = new Array(filmCount);
+    const userRatings = [];
+    const commRatings = [];
+    let filmsWithGenres = 0;
+
+    for (let i = 0; i < filmCount; i++) {
+      const f = userFilms[i];
+      const meta = metadataMap.get(f.slug);
+      const genres = meta?.genres || [];
+      const themes = meta?.themes || [];
+      const poster = meta?.posterUrl || f.posterUrl;
+      // Fixed-shape monomorphic object (avoids V8 megamorphic object spread overhead across 5k+ films)
+      const merged = {
         slug: f.slug,
         userRating: f.userRating,
-        ...meta,
-        poster: meta.posterUrl || f.posterUrl,
-        title: meta.title || f.title || f.slug,
-        genres: meta.genres || [],
-        themes: meta.themes || [],
+        title: meta?.title || f.title || f.slug,
+        year: meta?.year,
+        director: meta?.director,
+        posterUrl: poster,
+        poster,
+        runtime: meta?.runtime,
+        averageRating: meta?.averageRating,
+        ratingCount: meta?.ratingCount,
+        genres,
+        themes,
+        cast: meta?.cast,
+        countries: meta?.countries,
       };
-    });
+      allFilmsWithMeta[i] = merged;
+
+      if (genres.length > 0) filmsWithGenres++;
+      if (f.userRating !== null && f.userRating !== undefined) {
+        userRatings.push(f.userRating);
+      }
+      if (merged.averageRating != null && merged.averageRating > 0) {
+        commRatings.push(merged.averageRating);
+      }
+    }
 
     // Generate Genre Game
     const genreGameData = generateGenreGame(allFilmsWithMeta, { limit: 8 });
@@ -65,8 +92,8 @@ export const GameService = {
     Logger.info('Genre game generated', {
       genreCount: genreGameData?.genres?.length ?? 0,
       actualRankingCount: genreGameData?.actualRanking?.length ?? 0,
-      inputFilmCount: allFilmsWithMeta.length,
-      filmsWithGenres: allFilmsWithMeta.filter((f) => f.genres && f.genres.length > 0).length,
+      inputFilmCount: filmCount,
+      filmsWithGenres,
     });
 
     // Generate Rating Game
@@ -84,23 +111,25 @@ export const GameService = {
     const tasteGameData = generateTasteGame(allFilmsWithMeta);
 
     // Calculate User Stats
-    const userRatings = userFilms.map((f) => f.userRating).filter((r) => r !== null);
     const ratingDist = calculateRatingDistribution(userRatings);
     const basicStats = calculateBasicStats(userRatings);
     const commStats = calculateCommunityComparison(allFilmsWithMeta);
-    const commRatings = allFilmsWithMeta
-      .map((f) => f.averageRating)
-      .filter((r) => r != null && r > 0);
     const commDist = calculateRatingDistribution(commRatings);
 
-    // Guilty Pleasure and Controversial Picks
-    const candidates = allFilmsWithMeta
-      .filter((f) => f.averageRating)
-      .map((f) => ({
-        ...f,
-        communityRating: f.averageRating,
-      }));
-    const ratingDeviations = findRatingDeviations(candidates);
+    // Guilty Pleasure and Controversial Picks (avoid cloning all N films; bounded top-5 per bucket)
+    const ratingDeviations = findRatingDeviations(allFilmsWithMeta, 5);
+    const formatDeviationPick = (m) => ({
+      movieId: m.movieId || m.slug,
+      slug: m.slug,
+      title: m.title,
+      director: m.director,
+      poster: m.poster || m.posterUrl || null,
+      posterUrl: m.posterUrl || m.poster || null,
+      userRating: m.userRating,
+      communityRating: m.communityRating ?? m.averageRating ?? 0,
+      releaseYear: m.releaseYear || m.year,
+      runtimeMinutes: m.runtimeMinutes ?? m.runtime ?? null,
+    });
 
     // Calculate Genre Stats
     const genreOverview = calculateGenreStats(allFilmsWithMeta);
@@ -118,7 +147,7 @@ export const GameService = {
     const comparisonMovies = calculateComparisonMovies(allFilmsWithMeta);
 
     const userStats = {
-      totalMovies: userFilms.length,
+      totalMovies: filmCount,
       averageRating: basicStats.average,
       ratingDistribution: ratingDist,
       generosity: {
@@ -128,10 +157,10 @@ export const GameService = {
       },
       communityComparison: commStats,
       communityRatingDistribution: commDist,
-      guiltyPleasures: ratingDeviations.guiltyPleasures.slice(0, 5),
-      controversialPicks: ratingDeviations.controversialPicks.slice(0, 5),
-      hotTakes: ratingDeviations.hotTakes.slice(0, 5),
-      skepticPicks: ratingDeviations.skepticPicks.slice(0, 5),
+      guiltyPleasures: ratingDeviations.guiltyPleasures.slice(0, 5).map(formatDeviationPick),
+      controversialPicks: ratingDeviations.controversialPicks.slice(0, 5).map(formatDeviationPick),
+      hotTakes: ratingDeviations.hotTakes.slice(0, 5).map(formatDeviationPick),
+      skepticPicks: ratingDeviations.skepticPicks.slice(0, 5).map(formatDeviationPick),
       comparisonMovies,
       genreOverview,
       topActors,

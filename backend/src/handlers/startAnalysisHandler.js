@@ -1,6 +1,6 @@
 import { sendMessage } from '../services/sqsQueueService.js';
 import { putUserJob, getUserJob, deleteUserJob } from '../services/userJobService.js';
-import { batchGet } from '../services/dynamoDbService.js';
+import { batchGet, FILM_FULL_PROJECTION } from '../services/dynamoDbService.js';
 import { GameService } from '../services/gameService.js';
 import { fetchWithRetry } from '../utils/http.js';
 import { Logger } from '../utils/logger.js';
@@ -8,9 +8,50 @@ import middy from '@middy/core';
 import cors from '@middy/http-cors';
 import { authMiddleware, quotaMiddleware, killSwitchMiddleware } from '../utils/middyMiddleware.js';
 
+const FILM_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_FILM_CACHE_SIZE = 5000;
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
+
+// Bounded warm-Lambda true-LRU cache of completed Films metadata.
+// Caches DynamoDB film items (not serialized game payloads) so replays avoid
+// repeat DynamoDB/TMDB I/O while GameService.generateAll deals fresh randomized rounds.
+const filmCache = new Map();
+
+export function clearStartReadyCache() {
+  filmCache.clear();
+}
+
+function isCompletedFilm(meta) {
+  return Boolean(meta && (meta.status === 'failed' || (meta.year && meta.year !== '????')));
+}
+
+function getCachedFilm(cacheKey, now) {
+  const entry = filmCache.get(cacheKey);
+  if (!entry) return undefined;
+  if (now >= entry.expiresAt) {
+    filmCache.delete(cacheKey);
+    return undefined;
+  }
+  filmCache.delete(cacheKey);
+  filmCache.set(cacheKey, entry);
+  return entry.item;
+}
+
+function setCachedFilm(cacheKey, item, now) {
+  if (filmCache.has(cacheKey)) {
+    filmCache.delete(cacheKey);
+  } else if (filmCache.size >= MAX_FILM_CACHE_SIZE) {
+    const oldestKey = filmCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      filmCache.delete(oldestKey);
+    }
+  }
+  filmCache.set(cacheKey, { item, expiresAt: now + FILM_CACHE_TTL_MS });
+}
+
 const baseHandler = async (event, context) => {
   Logger.init(event, context);
-  Logger.info('StartAnalysis invoked');
+  Logger.debug('StartAnalysis invoked');
 
   try {
     let body = {};
@@ -23,6 +64,7 @@ const baseHandler = async (event, context) => {
       Logger.warn('Missing username in request');
       return {
         statusCode: 400,
+        headers: JSON_HEADERS,
         body: JSON.stringify({ error: 'Username is required' }),
       };
     }
@@ -33,6 +75,7 @@ const baseHandler = async (event, context) => {
       Logger.warn(`Invalid username format: ${username}`);
       return {
         statusCode: 400,
+        headers: JSON_HEADERS,
         body: JSON.stringify({ error: 'Invalid username format' }),
       };
     }
@@ -56,8 +99,12 @@ const baseHandler = async (event, context) => {
         }
       }
 
-      // PROCESSING/PENDING: Already being worked on
-      if (cachedJob.status === 'pending' || cachedJob.status === 'processing') {
+      // PROCESSING/PENDING/PARTIAL_READY: Already being worked on
+      if (
+        cachedJob.status === 'pending' ||
+        cachedJob.status === 'processing' ||
+        cachedJob.status === 'partial_ready'
+      ) {
         const MAX_STALE_TIME = 1200; // 20 minutes in seconds
         const now = Math.floor(Date.now() / 1000);
         const lastUpdated = cachedJob.updatedAt || cachedJob.createdAt;
@@ -76,6 +123,7 @@ const baseHandler = async (event, context) => {
           });
           return {
             statusCode: 200,
+            headers: JSON_HEADERS,
             body: JSON.stringify({
               status: 'processing',
               username,
@@ -83,11 +131,13 @@ const baseHandler = async (event, context) => {
             }),
           };
         }
+      } else {
+        // FAILED (or unknown terminal state): Fall through to create a new job
+        Logger.info(`Previous job status=${cachedJob.status} for ${username}. Restarting.`, {
+          username,
+        });
+        await deleteUserJob(username);
       }
-
-      // FAILED: Fall through to create a new job
-      Logger.info(`Previous job failed for ${username}. Restarting.`, { username });
-      await deleteUserJob(username);
     }
 
     // 2. Quick Existence Check (FIXED: Return 503 on upstream failure)
@@ -99,6 +149,7 @@ const baseHandler = async (event, context) => {
         Logger.warn(`User not found: ${username}`);
         return {
           statusCode: 404,
+          headers: JSON_HEADERS,
           body: JSON.stringify({ error: `User not found: ${username}` }),
         };
       }
@@ -109,6 +160,7 @@ const baseHandler = async (event, context) => {
       });
       return {
         statusCode: 503,
+        headers: JSON_HEADERS,
         body: JSON.stringify({
           error: 'Letterboxd is currently unavailable. Please try again later.',
         }),
@@ -134,6 +186,7 @@ const baseHandler = async (event, context) => {
         }
         return {
           statusCode: 200,
+          headers: JSON_HEADERS,
           body: JSON.stringify({
             status: 'processing',
             username,
@@ -141,6 +194,13 @@ const baseHandler = async (event, context) => {
           }),
         };
       }
+      // Race condition where job disappeared between putUserJob and getUserJob:
+      // never dispatch an orphan SQS message without a DynamoDB job record.
+      return {
+        statusCode: 503,
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ error: 'Concurrent analysis update in progress. Please retry.' }),
+      };
     }
 
     // 4. Dispatch to List Scrape Queue
@@ -164,12 +224,17 @@ const baseHandler = async (event, context) => {
       );
     } else {
       Logger.error('SQS_LIST_QUEUE_URL not set!');
-      return { statusCode: 500, body: JSON.stringify({ error: 'Configuration error' }) };
+      return {
+        statusCode: 500,
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ error: 'Configuration error' }),
+      };
     }
 
     // 5. Return Accepted (202) — frontend should start polling
     return {
       statusCode: 202,
+      headers: JSON_HEADERS,
       body: JSON.stringify({
         status: 'accepted',
         message: 'Analysis queued',
@@ -180,19 +245,23 @@ const baseHandler = async (event, context) => {
     Logger.error('[StartAnalysis] Handler error', error);
     return {
       statusCode: 500,
+      headers: JSON_HEADERS,
       body: JSON.stringify({ error: 'An unexpected error occurred' }),
     };
   }
 };
 
+// CORS headers (including on 401/429/503 early middleware exits) are handled by
+// API Gateway HTTP API v2 cors_configuration in infra/modules/api-gateway/main.tf.
 export const handler = middy(baseHandler)
   .use(killSwitchMiddleware()) // Check SSM Kill-switch first
   .use(authMiddleware()) // Verify JWT and IP binding
   .use(quotaMiddleware()) // Enforce Per-IP and Global Quotas
-  .use(cors()); // Handle CORS headers
+  .use(cors()); // Local Express / non-APIGW fallback
 
 /**
- * Builds a full "ready" response by fetching film metadata and generating all game data.
+ * Builds a full "ready" response by fetching film metadata (using warm LRU cache)
+ * and generating fresh randomized game data.
  * Used when the cached job is already in "ready" state.
  */
 async function buildReadyResponse(job) {
@@ -202,18 +271,37 @@ async function buildReadyResponse(job) {
   if (!FILMS_TABLE || userFilms.length === 0) {
     return {
       statusCode: 200,
+      headers: JSON_HEADERS,
       body: JSON.stringify({ status: 'ready', progress: 1, userStats: {} }),
     };
   }
 
-  // Fetch film metadata from DynamoDB
-  const filmSlugStrings = userFilms.map((f) => f.slug);
-  const uniqueSlugs = [...new Set(filmSlugStrings)].map((slug) => ({ slug }));
-  const dbItems = await batchGet(FILMS_TABLE, uniqueSlugs);
+  // Fetch only uncached completed film metadata from DynamoDB (projected to game/stats attributes)
+  const nowMs = Date.now();
+  const uniqueSlugStrings = [...new Set(userFilms.map((f) => f.slug))];
   const metadataMap = new Map();
-  dbItems.forEach((item) => metadataMap.set(item.slug, item));
+  const uncachedKeys = [];
 
-  // Generate all game data
+  for (const slug of uniqueSlugStrings) {
+    const cached = getCachedFilm(`${FILMS_TABLE}:${slug}`, nowMs);
+    if (cached) {
+      metadataMap.set(slug, cached);
+    } else {
+      uncachedKeys.push({ slug });
+    }
+  }
+
+  if (uncachedKeys.length > 0) {
+    const dbItems = await batchGet(FILMS_TABLE, uncachedKeys, FILM_FULL_PROJECTION);
+    for (const item of dbItems) {
+      metadataMap.set(item.slug, item);
+      if (isCompletedFilm(item)) {
+        setCachedFilm(`${FILMS_TABLE}:${item.slug}`, item, nowMs);
+      }
+    }
+  }
+
+  // Generate fresh randomized game data (TMDB actor lookups are warm-cached in tmdbService)
   const minFilms = 5;
   const gameData = await GameService.generateAll(userFilms, metadataMap, minFilms);
 
@@ -236,6 +324,7 @@ async function buildReadyResponse(job) {
 
   return {
     statusCode: 200,
+    headers: JSON_HEADERS,
     body: JSON.stringify({
       status: 'ready',
       progress: 1,

@@ -117,7 +117,15 @@ if (DEV_MODE) {
     try {
       // Step 1: Start analysis (creates job, normally sends to SQS)
       console.log('[DEV] Step 1: Starting analysis...');
-      const startEvent = { body: JSON.stringify({ username }) };
+      const startEvent = {
+        body: JSON.stringify({ username }),
+        headers: req.headers,
+        requestContext: {
+          http: {
+            sourceIp: req.ip || '127.0.0.1',
+          },
+        },
+      };
       const startResult = await startHandler(startEvent);
       const startBody = JSON.parse(startResult.body);
 
@@ -156,6 +164,7 @@ app.listen(PORT, () => {
   console.log(`${'='.repeat(60)}\n`);
 
   console.log('PRODUCTION-LIKE ENDPOINTS:');
+  console.log('  GET  /auth/token           - Issue short-lived JWT');
   console.log('  POST /analysis             - Start analysis (uses real SQS)');
   console.log('  GET  /analysis/status      - Get analysis status\n');
 

@@ -1,4 +1,3 @@
-import { shuffle } from '../utils/array.js';
 import { Logger } from '../utils/logger.js';
 
 const MIN_RATED_FILMS = 5;
@@ -17,58 +16,44 @@ export const generateRatingGame = async (userFilms, metadataMap, options = {}) =
   const minRatedFilms = options.minRatedFilms || MIN_RATED_FILMS;
 
   // 1. Filter for Rated Films
-  const ratedFilms = userFilms.filter((f) => f.userRating !== null);
+  const ratedFilms = [];
+  for (let i = 0; i < userFilms.length; i++) {
+    if (userFilms[i].userRating != null) {
+      ratedFilms.push(userFilms[i]);
+    }
+  }
   if (ratedFilms.length < minRatedFilms) {
     throw new Error(`User needs at least ${minRatedFilms} rated films.`);
   }
 
-  // 2. Shuffle films using Fisher-Yates
-  const shuffled = shuffle([...ratedFilms]);
-
-  // 3. Ensure Metadata for Game Movies (Scrape if missing, skip failures)
+  // 2. On-demand partial Fisher-Yates selection (O(gameMovieCount) swaps instead of shuffling all N films)
+  // and synchronous metadataMap lookup (avoids Promise.all microtask overhead).
   const gameMoviesWithMetadata = [];
-  let index = 0;
+  const totalRated = ratedFilms.length;
 
-  while (gameMoviesWithMetadata.length < gameMovieCount && index < shuffled.length) {
-    // Take a batch of candidates to try filling the game
-    const batchSize = gameMovieCount - gameMoviesWithMetadata.length + 2; // Fetch a few extras in case of failure
-    const batchCandidates = shuffled.slice(index, index + batchSize);
-    index += batchSize;
+  for (let i = 0; i < totalRated && gameMoviesWithMetadata.length < gameMovieCount; i++) {
+    const j = i + Math.floor(Math.random() * (totalRated - i));
+    const film = ratedFilms[j];
+    ratedFilms[j] = ratedFilms[i];
+    ratedFilms[i] = film;
 
-    const batchResults = await Promise.all(
-      batchCandidates.map(async (film) => {
-        try {
-          let meta = metadataMap.get(film.slug);
-          // Skip if valid metadata is missing (do not scrape synchronously!)
-          if (!meta || !meta.year || meta.year === '????') {
-            Logger.warn(`Skipping game movie due to missing metadata: ${film.slug}`);
-            return null;
-          }
-          return { film, meta };
-        } catch (err) {
-          Logger.error(`Error processing ${film.slug}`, err);
-          return null;
-        }
-      })
-    );
-
-    // Process results
-    for (const result of batchResults) {
-      if (!result) continue; // Skip failures
-      if (gameMoviesWithMetadata.length >= gameMovieCount) break;
-
-      const { film, meta } = result;
-      gameMoviesWithMetadata.push({
-        movieId: film.slug,
-        userRating: film.userRating,
-        communityRating: meta.averageRating || 0,
-        releaseYear: meta.year,
-        runtimeMinutes: meta.runtime,
-        title: meta.title,
-        director: meta.director,
-        poster: meta.posterUrl || film.posterUrl,
-      });
+    const meta = metadataMap.get(film.slug);
+    // Skip if valid metadata is missing (do not scrape synchronously!)
+    if (!meta || !meta.year || meta.year === '????') {
+      Logger.warn(`Skipping game movie due to missing metadata: ${film.slug}`);
+      continue;
     }
+
+    gameMoviesWithMetadata.push({
+      movieId: film.slug,
+      userRating: film.userRating,
+      communityRating: meta.averageRating || 0,
+      releaseYear: meta.year,
+      runtimeMinutes: meta.runtime,
+      title: meta.title,
+      director: meta.director,
+      poster: meta.posterUrl || film.posterUrl,
+    });
   }
 
   // Check if we got enough movies

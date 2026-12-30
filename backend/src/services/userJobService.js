@@ -133,7 +133,7 @@ export async function getUserJob(username) {
     };
   } catch (error) {
     Logger.error(`[UserJobService] Failed to get job for ${username}`, error);
-    return null;
+    throw error;
   }
 }
 

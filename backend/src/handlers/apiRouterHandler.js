@@ -10,16 +10,16 @@ export async function handler(event, context) {
 
     // API Gateway Router (supports both REST and HTTP APIs)
     const routeKey = event.routeKey || `${event.httpMethod} ${event.path}`;
-    Logger.info(`[Router] Incoming request: ${routeKey}`);
+    Logger.debug(`[Router] Incoming request: ${routeKey}`);
 
     if (routeKey === 'GET /auth/token' || event.path === '/auth/token') {
-      Logger.info('[Router] Dynamically importing authHandler...');
+      Logger.debug('[Router] Dynamically importing authHandler...');
       const { handler: authHandler } = await import('./authHandler.js');
       return await authHandler(event, context);
     }
 
     if (routeKey === 'POST /analysis' || event.path === '/analysis') {
-      Logger.info('[Router] Dynamically importing startAnalysisHandler...');
+      Logger.debug('[Router] Dynamically importing startAnalysisHandler...');
       const { handler: analysisHandler } = await import('./startAnalysisHandler.js');
       return await analysisHandler(event, context);
     }
