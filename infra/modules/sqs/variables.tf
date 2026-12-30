@@ -28,9 +28,9 @@ variable "delay_seconds" {
 }
 
 variable "receive_wait_time_seconds" {
-  description = "The time for which a ReceiveMessage call will wait for a message to arrive"
+  description = "The time for which a ReceiveMessage call will wait for a message to arrive (20s enables long polling)"
   type        = number
-  default     = 0
+  default     = 20
 }
 
 variable "max_receive_count" {

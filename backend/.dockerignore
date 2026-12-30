@@ -2,16 +2,24 @@
 # DOCKER IGNORE FILE
 # ==============================================================================
 # Exclude files that should not be copied into Docker images
-# This reduces image size and build time
+# This reduces build context size, prevents cache busting, and shrinks images
 
 # Dependencies (installed in container)
 node_modules
 
-# Tests and debugging
+# Tests, unit tests inside src/, and debugging
 tests
+src/**/__tests__
+**/*.test.js
+**/*.spec.js
 debug_artifacts
 coverage
 *.log
+
+# Local scripts, scratch data, and cached user datasets
+data
+scripts
+scratch
 
 # Version control
 .git
@@ -29,10 +37,9 @@ coverage
 *.md
 docs
 
-# Environment files (use Docker env vars instead)
+# Environment files (use Docker/Lambda env vars instead)
 .env
 .env.*
-!.env.example
 
 # Local development files
 local-run.js

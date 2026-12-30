@@ -62,6 +62,7 @@ resource "aws_cloudfront_distribution" "this" {
     target_origin_id           = var.s3_origin_id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.security.id
     cache_policy_id            = "658327ea-f89d-4fab-a63d-7e88639e58f6" # Managed-CachingOptimized
+    compress                   = true
 
     viewer_protocol_policy = "redirect-to-https"
 

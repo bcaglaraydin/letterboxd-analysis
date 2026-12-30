@@ -24,7 +24,7 @@ resource "aws_ecr_repository" "this" {
   }
 }
 
-# Lifecycle policy: protect environment-tagged images, expire old untagged ones
+# Lifecycle policy: protect environment-tagged images, expire old untagged/SHA-only ones
 resource "aws_ecr_lifecycle_policy" "this" {
   count      = var.enable_lifecycle_policy ? 1 : 0
   repository = aws_ecr_repository.this.name
@@ -45,12 +45,12 @@ resource "aws_ecr_lifecycle_policy" "this" {
           type = "expire"
         }
       }],
-      # Final rule — expire old untagged images
+      # Final rule — expire old untagged and commit-SHA-only images beyond max_image_count
       [{
         rulePriority = length(var.protected_tag_prefixes) + 1
-        description  = "Remove untagged images beyond ${var.max_image_count}"
+        description  = "Remove untagged/SHA-only images beyond ${var.max_image_count}"
         selection = {
-          tagStatus   = "untagged"
+          tagStatus   = "any"
           countType   = "imageCountMoreThan"
           countNumber = var.max_image_count
         }
