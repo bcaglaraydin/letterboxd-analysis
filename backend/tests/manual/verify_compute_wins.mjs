@@ -104,8 +104,8 @@ check(
   !baseDf.includes('npm install -g playwright-core')
 );
 check(
-  'base/Dockerfile uses dnf --setopt=install_weak_deps=False',
-  baseDf.includes('--setopt=install_weak_deps=False')
+  'base/Dockerfile uses dnf --setopt=install_weak_deps=0',
+  baseDf.includes('--setopt=install_weak_deps=0')
 );
 check(
   'base/Dockerfile removes unused --enable-source-maps',

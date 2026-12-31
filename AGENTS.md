@@ -61,7 +61,7 @@ Push-Location frontend; npx playwright test tests/e2e/full-gameplay-develop.spec
 
 - **Sync `.github/filters.yaml` with Lambda imports:** Whenever adding, moving, or deleting a file imported by any Lambda entrypoint (`backend/src/handlers/apiRouterHandler.js`, `backend/src/handlers/getAnalysisStatusHandler.js`, `backend/src/handlers/listScraperHandler.js`, `backend/src/handlers/filmScraperWorker.js`), update `.github/filters.yaml` and verify with `node scripts/agent-evals/run-evals.mjs --strict-all`.
 - **ARM64 Lambda Dockerfiles (`backend/docker/`):**
-  - Base image (`backend/docker/base/Dockerfile`): uses Amazon Linux 2023 `dnf install --setopt=install_weak_deps=False`, installs Chromium via `npx --yes playwright-core@1.58.0 install chromium --no-shell`, and removes `/opt/browsers/ffmpeg-*` (no `apt-get` or `COPY package*.json`).
+  - Base image (`backend/docker/base/Dockerfile`): uses Amazon Linux 2023 `dnf install --setopt=install_weak_deps=0`, installs Chromium via `npx --yes playwright-core@1.58.0 install chromium --no-shell`, and removes `/opt/browsers/ffmpeg-*` (no `apt-get` or `COPY package*.json`).
   - Lambda images (`backend/docker/lambdas/*/Dockerfile`): keep `FROM --platform=$BUILDPLATFORM node:24-slim AS builder` to avoid QEMU `target signal 4` crashes during `npm ci`, install `apt-get` tools (`--no-install-recommends`) before `COPY package*.json ./`, and keep `git config --global --add` (never overwrite without `--add`) for private `letterboxd-scraper-engine` SSH-to-HTTPS rewrites.
   - Keep `provenance: false` in container build/push actions (AWS Lambda rejects OCI attestation manifests).
   - Keep `backend/.dockerignore` excluding `src/**/__tests__`, `**/*.test.js`, `data`, `scripts`, and `scratch`.

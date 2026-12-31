@@ -34,6 +34,8 @@ on:
       - 'infra/**'
       - '!infra/**/*.md'
       - '.github/workflows/deploy-backend.yaml'
+      - '.github/workflows/terragrunt-apply.yaml'
+      - '.github/workflows/build-single-lambda.yaml'
       - '.github/filters.yaml'
 
 concurrency:

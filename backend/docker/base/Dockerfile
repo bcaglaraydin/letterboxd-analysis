@@ -41,8 +41,8 @@ ENV CHROME_DEVEL_SANDBOX=""
 # System Dependencies for Chromium
 # ------------------------------------------------------------------------------
 # Required for headless Chromium on Amazon Linux 2023.
-# install_weak_deps=False skips unneeded Recommends/Supplements packages.
-RUN dnf install -y --setopt=install_weak_deps=False \
+# install_weak_deps=0 skips unneeded Recommends/Supplements packages (AL2023 microdnf requires 0/false, not False).
+RUN dnf install -y --setopt=install_weak_deps=0 \
     # Core dependencies for Chromium
     alsa-lib \
     atk \
